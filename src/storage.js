@@ -1,0 +1,539 @@
+import { createClient } from '@supabase/supabase-js';
+import { DEFAULT_TAXONOMY, normalizeTaxonomy } from './exif.js';
+
+export const DEFAULT_PROFILE = {
+  childName: 'Dov',
+  birthdate: '2021-03-14',
+  subtitle:
+    'Every drawing, painting, and collage filed under a personal Archival Taxonomy — automatically dated from photo metadata and indexed by age and theme.',
+};
+
+export const SAMPLE_ARTWORKS = [
+  {
+    id: 'sample-01',
+    isSample: true,
+    title: 'Yellow Storm & Blue Wheels',
+    date: '2023-11-08',
+    time: '15:24:10',
+    subject: 'abstract',
+    medium: 'Crayon & Wax',
+    paper: 'Cream sketchbook paper, 9 × 12 in',
+    story: '“Fast circles, fast circles!” Drawn standing at the kitchen table with two chunky wax crayons held in one fist.',
+    tags: ['scribble', 'kitchen-table', 'early-marks'],
+    favorite: false,
+    imageSrc: '/assets/art_yellow_storm.jpg',
+    thumbSrc: '/assets/art_yellow_storm.jpg',
+    palette: ['#e9be3b', '#3862b2', '#d95338', '#418a4a', '#efe8d8'],
+    metadata: {
+      container: 'JPEG', dateSource: 'EXIF', dateSourceLabel: 'EXIF DateTimeOriginal', dateConfidence: 'high',
+      camera: 'Apple iPhone 14 Pro', lens: 'iPhone 14 Pro 24mm f/1.78', exposure: '6.9mm · f/1.8 · 1/120s · ISO 125',
+      width: 1100, height: 825, fileName: 'IMG_20231108_152410.jpg', fileSizeLabel: '233.0 KB', colorSpace: 'sRGB', orientation: 1,
+    },
+    createdAt: '2023-11-08T15:24:10Z',
+  },
+  {
+    id: 'sample-02',
+    isSample: true,
+    title: 'Red House in the Rain',
+    date: '2024-06-19',
+    time: '10:42:05',
+    subject: 'places',
+    medium: 'Watercolor',
+    paper: 'Cold-press watercolor sheet, 8 × 10 in',
+    story: 'First painting where the house stayed dry inside a big pouring storm. He kept adding water until the blue clouds ran down the sides.',
+    tags: ['house', 'rain', 'weather'],
+    favorite: true,
+    imageSrc: '/assets/art_rain_house.jpg',
+    thumbSrc: '/assets/art_rain_house.jpg',
+    palette: ['#9e4633', '#306a99', '#1e426c', '#dfd181', '#779cb4'],
+    metadata: {
+      container: 'JPEG', dateSource: 'EXIF', dateSourceLabel: 'EXIF DateTimeOriginal', dateConfidence: 'high',
+      camera: 'Apple iPhone 14 Pro', lens: 'iPhone 14 Pro 24mm f/1.78', exposure: '6.9mm · f/1.8 · 1/250s · ISO 64',
+      width: 825, height: 1100, fileName: 'IMG_20240619_104205.jpg', fileSizeLabel: '218.0 KB', colorSpace: 'sRGB', orientation: 1,
+    },
+    createdAt: '2024-06-19T10:42:05Z',
+  },
+  {
+    id: 'sample-03',
+    isSample: true,
+    title: 'Tallest Dinosaur on Earth',
+    date: '2025-01-27',
+    time: '16:15:33',
+    subject: 'creatures',
+    medium: 'Marker & Ink',
+    paper: 'Heavy white drawing pad, 11 × 14 in',
+    story: '“He eats the purple clouds when he is hungry.” Counted out twenty orange spikes along its spine before signing off.',
+    tags: ['dinosaur', 'creatures', 'green'],
+    favorite: false,
+    imageSrc: '/assets/art_tall_dino.jpg',
+    thumbSrc: '/assets/art_tall_dino.jpg',
+    palette: ['#0f6e49', '#cc5514', '#403b8c', '#4f8c45', '#ececeb'],
+    metadata: {
+      container: 'JPEG', dateSource: 'EXIF', dateSourceLabel: 'EXIF DateTimeOriginal', dateConfidence: 'high',
+      camera: 'FUJIFILM X100V', lens: 'Fujinon 23mm f/2', exposure: '23mm · f/2.8 · 1/160s · ISO 400',
+      width: 1100, height: 825, fileName: 'DSCF4102.JPG', fileSizeLabel: '193.6 KB', colorSpace: 'sRGB', orientation: 1,
+    },
+    createdAt: '2025-01-27T16:15:33Z',
+  },
+  {
+    id: 'sample-04',
+    isSample: true,
+    title: 'Big Whale & Tiny Red Boat',
+    date: '2025-09-14',
+    time: '14:08:51',
+    subject: 'creatures',
+    medium: 'Tempera & Acrylic',
+    paper: 'Heavy easel tempera paper, 12 × 18 in',
+    story: 'Painted right after our aquarium afternoon. He mixed three blues straight on the paper and tapped the brush for the splashing spout.',
+    tags: ['ocean', 'whale', 'boat', 'easel'],
+    favorite: true,
+    imageSrc: '/assets/art_ocean_whale.jpg',
+    thumbSrc: '/assets/art_ocean_whale.jpg',
+    palette: ['#134490', '#1d828c', '#a82a2c', '#82b6cc', '#d7d6cf'],
+    metadata: {
+      container: 'JPEG', dateSource: 'EXIF', dateSourceLabel: 'EXIF DateTimeOriginal', dateConfidence: 'high',
+      camera: 'Apple iPhone 15 Pro', lens: 'iPhone 15 Pro 24mm f/1.78', exposure: '6.8mm · f/1.8 · 1/200s · ISO 80',
+      width: 1100, height: 825, fileName: 'IMG_20250914_140851.jpg', fileSizeLabel: '197.3 KB', colorSpace: 'sRGB', orientation: 1,
+    },
+    createdAt: '2025-09-14T14:08:51Z',
+  },
+  {
+    id: 'sample-05',
+    isSample: true,
+    title: 'Night Rocket to Saturn',
+    date: '2026-04-22',
+    time: '17:36:12',
+    subject: 'space',
+    medium: 'Collage & Cut Paper',
+    paper: 'Cut construction & tissue paper on navy card, 9 × 12 in',
+    story: 'Cut the two silver portholes all by himself and tore strips of yellow and orange tissue paper so the engine fire would look “crinkly.”',
+    tags: ['space', 'rocket', 'scissors'],
+    favorite: true,
+    imageSrc: '/assets/art_paper_rocket.jpg',
+    thumbSrc: '/assets/art_paper_rocket.jpg',
+    palette: ['#2e3d57', '#d85c3f', '#e7bd48', '#b8b9b4', '#e3d4ad'],
+    metadata: {
+      container: 'JPEG', dateSource: 'EXIF', dateSourceLabel: 'EXIF DateTimeOriginal', dateConfidence: 'high',
+      camera: 'FUJIFILM X100V', lens: 'Fujinon 23mm f/2', exposure: '23mm · f/4 · 1/125s · ISO 320',
+      width: 825, height: 1100, fileName: 'DSCF6290.JPG', fileSizeLabel: '174.4 KB', colorSpace: 'sRGB', orientation: 1,
+    },
+    createdAt: '2026-04-22T17:36:12Z',
+  },
+  {
+    id: 'sample-06',
+    isSample: true,
+    title: 'Sunflowers Taller Than Us',
+    date: '2026-10-11',
+    time: '11:19:44',
+    subject: 'people',
+    medium: 'Pastel & Chalk',
+    paper: 'Kraft oatmeal drawing sheet, 11 × 14 in',
+    story: 'He insisted the sunflowers had to reach the sky first, then drew all three of us holding hands, and added Milo the cat last so he wouldn’t feel left out.',
+    tags: ['family', 'sunflowers', 'cat'],
+    favorite: false,
+    imageSrc: '/assets/art_family_garden.jpg',
+    thumbSrc: '/assets/art_family_garden.jpg',
+    palette: ['#e4a635', '#ad3e33', '#3675a4', '#4f7a3d', '#c7b59e'],
+    metadata: {
+      container: 'JPEG', dateSource: 'EXIF', dateSourceLabel: 'EXIF DateTimeOriginal', dateConfidence: 'high',
+      camera: 'Apple iPhone 15 Pro', lens: 'iPhone 15 Pro 24mm f/1.78', exposure: '6.8mm · f/1.8 · 1/320s · ISO 50',
+      width: 1100, height: 825, fileName: 'IMG_20261011_111944.jpg', fileSizeLabel: '319.1 KB', colorSpace: 'sRGB', orientation: 1,
+    },
+    createdAt: '2026-10-11T11:19:44Z',
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Supabase Client Setup (Activates Automatically When Env Vars Are Set)
+// ---------------------------------------------------------------------------
+
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+
+export const isCloudConfigured = Boolean(
+  SUPABASE_URL &&
+    SUPABASE_ANON_KEY &&
+    !SUPABASE_URL.includes('your-project-ref') &&
+    !SUPABASE_ANON_KEY.includes('your-supabase')
+);
+
+export const supabase = isCloudConfigured
+  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+    })
+  : null;
+
+const BUCKET = 'artworks';
+
+// ---------------------------------------------------------------------------
+// Local IndexedDB Fallback (Used When Running Locally Without Supabase Keys)
+// ---------------------------------------------------------------------------
+
+const DB_NAME = 'dov_artwork_archive_local_v2';
+const STORE_NAME = 'kv';
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+    const req = window.indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(STORE_NAME)) {
+        req.result.createObjectStore(STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbGet(key) {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve, reject) => {
+      const req = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    try {
+      const raw = localStorage.getItem(`dov_local_${key}`);
+      return raw ? JSON.parse(raw) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+async function idbSet(key, value) {
+  try {
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    try {
+      localStorage.setItem(`dov_local_${key}`, JSON.stringify(value));
+    } catch {
+      // Remain cleanly in memory
+    }
+  }
+}
+
+function publicStorageUrl(path) {
+  if (!path) return '';
+  if (/^(https?:|data:|\/)/i.test(path)) return path;
+  const { data } = supabase.storage.from(BUCKET).getPublicUrl(path);
+  return data?.publicUrl || '';
+}
+
+function mapCloudRow(row) {
+  const imageSrc = publicStorageUrl(row.image_path);
+  const thumbSrc = row.thumb_path ? publicStorageUrl(row.thumb_path) : imageSrc;
+  return {
+    id: row.id,
+    isSample: false,
+    title: row.title,
+    date: row.date,
+    time: row.time || '',
+    subject: row.subject || 'general',
+    medium: row.medium || '',
+    paper: row.paper || '',
+    story: row.story || '',
+    tags: Array.isArray(row.tags) ? row.tags : [],
+    favorite: Boolean(row.favorite),
+    imageSrc,
+    thumbSrc,
+    imagePath: row.image_path,
+    thumbPath: row.thumb_path || null,
+    palette: Array.isArray(row.palette) ? row.palette : [],
+    metadata: row.metadata || {},
+    createdAt: row.created_at,
+  };
+}
+
+function dataUrlToBlob(dataUrl) {
+  const [header, b64] = dataUrl.split(',');
+  const mime = header.match(/data:([^;]+)/)?.[1] || 'image/jpeg';
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+// ---------------------------------------------------------------------------
+// Unified Archive Backend API
+// ---------------------------------------------------------------------------
+
+export async function getAuthSession() {
+  if (!isCloudConfigured) {
+    return {
+      mode: 'local',
+      user: null,
+      isCurator: sessionStorage.getItem('dov_local_curator') === '1',
+      notAllowlisted: false,
+    };
+  }
+  const { data, error } = await supabase.auth.getSession();
+  if (error || !data?.session?.user) {
+    return { mode: 'cloud', user: null, isCurator: false, notAllowlisted: false };
+  }
+  const user = data.session.user;
+  const { data: curatorRow } = await supabase
+    .from('archive_curators')
+    .select('email')
+    .ilike('email', user.email || '')
+    .maybeSingle();
+
+  return {
+    mode: 'cloud',
+    user,
+    isCurator: Boolean(curatorRow),
+    notAllowlisted: !curatorRow,
+  };
+}
+
+export function onAuthChange(callback) {
+  if (!isCloudConfigured) return () => {};
+  const { data } = supabase.auth.onAuthStateChange(() => {
+    callback();
+  });
+  return () => data.subscription.unsubscribe();
+}
+
+export async function signInWithPassword(email, password) {
+  if (!isCloudConfigured) {
+    sessionStorage.setItem('dov_local_curator', '1');
+    return { error: null };
+  }
+  return supabase.auth.signInWithPassword({ email: email.trim(), password });
+}
+
+export async function sendMagicLink(email) {
+  if (!isCloudConfigured) {
+    sessionStorage.setItem('dov_local_curator', '1');
+    return { error: null };
+  }
+  return supabase.auth.signInWithOtp({
+    email: email.trim(),
+    options: {
+      emailRedirectTo: `${window.location.origin}${window.location.pathname}`,
+      shouldCreateUser: false,
+    },
+  });
+}
+
+export async function signOutCurator() {
+  if (!isCloudConfigured) {
+    sessionStorage.removeItem('dov_local_curator');
+    return;
+  }
+  await supabase.auth.signOut();
+}
+
+export async function loadArchive() {
+  if (!isCloudConfigured) {
+    const [profile, taxonomy, artworks] = await Promise.all([
+      idbGet('profile'),
+      idbGet('taxonomy'),
+      idbGet('artworks'),
+    ]);
+    const finalProfile = profile ? { ...DEFAULT_PROFILE, ...profile } : { ...DEFAULT_PROFILE };
+    const finalTax = taxonomy ? normalizeTaxonomy(taxonomy) : normalizeTaxonomy(DEFAULT_TAXONOMY);
+    let finalArt = Array.isArray(artworks) ? artworks : null;
+    if (!finalArt) {
+      finalArt = SAMPLE_ARTWORKS.map((x) => ({ ...x }));
+      await Promise.all([idbSet('profile', finalProfile), idbSet('taxonomy', finalTax), idbSet('artworks', finalArt)]);
+    }
+    return { profile: finalProfile, taxonomy: finalTax, artworks: finalArt };
+  }
+
+  const [settingsRes, artworksRes] = await Promise.all([
+    supabase.from('archive_settings').select('*').eq('id', 1).maybeSingle(),
+    supabase.from('artworks').select('*').order('date', { ascending: false }).order('created_at', { ascending: false }),
+  ]);
+
+  if (settingsRes.error) throw settingsRes.error;
+  if (artworksRes.error) throw artworksRes.error;
+
+  const row = settingsRes.data;
+  const profile = row
+    ? {
+        childName: row.child_name || DEFAULT_PROFILE.childName,
+        birthdate: row.birthdate || DEFAULT_PROFILE.birthdate,
+        subtitle: row.subtitle || DEFAULT_PROFILE.subtitle,
+      }
+    : { ...DEFAULT_PROFILE };
+
+  const taxonomy = normalizeTaxonomy(row?.taxonomy || DEFAULT_TAXONOMY);
+  const artworks = (artworksRes.data || []).map(mapCloudRow);
+
+  return { profile, taxonomy, artworks };
+}
+
+export async function saveSettingsAndTaxonomy(profile, taxonomy) {
+  if (!isCloudConfigured) {
+    await Promise.all([idbSet('profile', profile), idbSet('taxonomy', taxonomy)]);
+    return;
+  }
+  const { error } = await supabase
+    .from('archive_settings')
+    .upsert(
+      {
+        id: 1,
+        child_name: profile.childName,
+        birthdate: profile.birthdate,
+        subtitle: profile.subtitle,
+        taxonomy,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+  if (error) throw error;
+}
+
+export async function createArtworkRecord(draft, localList) {
+  if (!isCloudConfigured) {
+    const record = {
+      id: `art-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      isSample: false,
+      title: draft.title,
+      date: draft.date,
+      time: draft.time || '',
+      subject: draft.subject || 'general',
+      medium: draft.medium || '',
+      paper: draft.paper || '',
+      story: draft.story || '',
+      tags: draft.tags || [],
+      favorite: Boolean(draft.favorite),
+      imageSrc: draft.imageSrc,
+      thumbSrc: draft.thumbDataUrl || draft.imageSrc,
+      palette: draft.palette || [],
+      metadata: draft.metadata || {},
+      createdAt: new Date().toISOString(),
+    };
+    const next = [record, ...localList];
+    await idbSet('artworks', next);
+    return record;
+  }
+
+  const id = crypto.randomUUID();
+  const year = (draft.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+  const imagePath = `${year}/${id}.jpg`;
+  const thumbPath = `${year}/${id}-thumb.jpg`;
+
+  let fullBlob = draft.fullBlob;
+  if (!fullBlob && draft.imageSrc?.startsWith('data:')) {
+    fullBlob = dataUrlToBlob(draft.imageSrc);
+  } else if (!fullBlob && draft.imageSrc) {
+    const res = await fetch(draft.imageSrc);
+    fullBlob = await res.blob();
+  }
+  if (!fullBlob) throw new Error('Missing image file data for upload.');
+
+  const uploadFull = await supabase.storage.from(BUCKET).upload(imagePath, fullBlob, {
+    contentType: fullBlob.type || 'image/jpeg',
+    cacheControl: '31536000',
+    upsert: false,
+  });
+  if (uploadFull.error) throw uploadFull.error;
+
+  let uploadedThumbPath = null;
+  if (draft.thumbBlob) {
+    const uploadThumb = await supabase.storage.from(BUCKET).upload(thumbPath, draft.thumbBlob, {
+      contentType: 'image/jpeg',
+      cacheControl: '31536000',
+      upsert: false,
+    });
+    if (!uploadThumb.error) uploadedThumbPath = thumbPath;
+  }
+
+  const { data, error } = await supabase
+    .from('artworks')
+    .insert({
+      id,
+      title: draft.title,
+      date: draft.date,
+      time: draft.time || '',
+      subject: draft.subject || 'general',
+      medium: draft.medium || '',
+      paper: draft.paper || '',
+      story: draft.story || '',
+      tags: draft.tags || [],
+      favorite: Boolean(draft.favorite),
+      image_path: imagePath,
+      thumb_path: uploadedThumbPath,
+      palette: draft.palette || [],
+      metadata: draft.metadata || {},
+    })
+    .select()
+    .single();
+
+  if (error) {
+    // Clean up orphaned storage objects if DB insert fails
+    await supabase.storage.from(BUCKET).remove([imagePath, ...(uploadedThumbPath ? [uploadedThumbPath] : [])]);
+    throw error;
+  }
+
+  return mapCloudRow(data);
+}
+
+export async function updateArtworkRecord(id, patch, localList) {
+  if (!isCloudConfigured) {
+    const next = localList.map((a) => (a.id === id ? { ...a, ...patch } : a));
+    await idbSet('artworks', next);
+    return next.find((a) => a.id === id);
+  }
+
+  const payload = { updated_at: new Date().toISOString() };
+  if ('title' in patch) payload.title = patch.title;
+  if ('date' in patch) payload.date = patch.date;
+  if ('subject' in patch) payload.subject = patch.subject;
+  if ('medium' in patch) payload.medium = patch.medium;
+  if ('paper' in patch) payload.paper = patch.paper;
+  if ('story' in patch) payload.story = patch.story;
+  if ('tags' in patch) payload.tags = patch.tags;
+  if ('favorite' in patch) payload.favorite = patch.favorite;
+  if ('metadata' in patch) payload.metadata = patch.metadata;
+
+  const { data, error } = await supabase.from('artworks').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return mapCloudRow(data);
+}
+
+export async function deleteArtworkRecord(item, localList) {
+  if (!isCloudConfigured) {
+    const next = localList.filter((a) => a.id !== item.id);
+    await idbSet('artworks', next);
+    return;
+  }
+  const { error } = await supabase.from('artworks').delete().eq('id', item.id);
+  if (error) throw error;
+
+  const paths = [item.imagePath, item.thumbPath].filter((p) => p && !/^(https?:|data:|\/)/i.test(p));
+  if (paths.length) {
+    await supabase.storage.from(BUCKET).remove(paths);
+  }
+}
+
+export async function reassignSubjectInStore(removedSubjectId, localList) {
+  if (!isCloudConfigured) {
+    const next = localList.map((a) => (a.subject === removedSubjectId ? { ...a, subject: 'general' } : a));
+    await idbSet('artworks', next);
+    return;
+  }
+  const { error } = await supabase.from('artworks').update({ subject: 'general' }).eq('subject', removedSubjectId);
+  if (error) throw error;
+}
+
+export async function saveLocalArtworksList(artworks) {
+  if (!isCloudConfigured) {
+    await idbSet('artworks', artworks);
+  }
+}

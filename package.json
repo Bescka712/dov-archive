@@ -1,0 +1,18 @@
+{
+  "name": "dov-artwork-archive",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Dov's Childhood Artwork Archive — Editorial gallery, Archival Taxonomy (ARC), client-side EXIF examiner, and Supabase cloud backend.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.4"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0"
+  }
+}

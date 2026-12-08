@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dov — Childhood Artwork Archive &amp; Archival Taxonomy</title>
+  <meta name="description" content="Dov’s childhood artwork archive — organized by age, theme, and date of making under a personal Archival Taxonomy." />
+  <meta property="og:title" content="Dov’s Archive — Childhood Artwork Collection" />
+  <meta property="og:description" content="An editorial archive of Dov’s drawings, paintings, and collages cataloged by age, theme, and date." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="/assets/art_family_garden.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <button id="brand-home-btn" class="brand" type="button" aria-label="Return to Exhibition">
+        <svg class="brand-mark" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+          <line x1="10" y1="1.5" x2="10" y2="18.5" />
+          <line x1="1.5" y1="10" x2="18.5" y2="10" />
+          <circle cx="10" cy="10" r="4.2" />
+        </svg>
+        <span class="brand-name"><span id="header-child-name">DOV</span><span class="brand-sep">/</span>ARCHIVE</span>
+      </button>
+
+      <nav class="main-nav" aria-label="Archive views">
+        <button id="nav-exhibition" class="nav-link is-active" type="button" data-view="exhibition">Exhibition</button>
+        <button id="nav-index" class="nav-link" type="button" data-view="index">Index</button>
+        <button id="nav-shelves" class="nav-link" type="button" data-view="shelves">Shelves</button>
+        <button id="nav-taxonomy" class="nav-link" type="button" data-view="taxonomy">Taxonomy</button>
+      </nav>
+
+      <div class="header-actions">
+        <button id="open-deposit-btn" class="btn btn-primary" type="button" hidden>+ Deposit</button>
+        <button id="open-settings-btn" class="btn btn-ghost" type="button" hidden>Settings</button>
+        <button id="sign-out-btn" class="btn btn-ghost" type="button" hidden title="Exit Curator Mode">Sign out</button>
+        <button id="share-archive-btn" class="btn btn-ghost" type="button" title="Copy shareable archive link">Share ↗</button>
+        <button id="theme-toggle-btn" class="btn btn-ghost theme-toggle-btn" type="button" aria-label="Toggle color theme" title="Toggle light/dark paper">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.2" />
+            <path d="M10 2.8A7.2 7.2 0 0 0 10 17.2Z" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="masthead">
+      <div class="container masthead-grid">
+        <div>
+          <p id="masthead-kicker" class="masthead-kicker">CATALOG OF CHILDHOOD WORKS</p>
+          <h1 id="masthead-title" class="masthead-title">Dov’s <em>Archive</em></h1>
+          <p id="masthead-subtitle" class="masthead-subtitle">
+            Every drawing, painting, and collage filed under a personal Archival Taxonomy — automatically dated from photo metadata and indexed by age and theme.
+          </p>
+        </div>
+        <div id="masthead-curator-cta" class="masthead-drop-hint" hidden>
+          <button id="masthead-upload-btn" class="editorial-link" type="button">Upload &amp; examine metadata ↗</button>
+          <span class="masthead-drop-note">Or drop image files anywhere on this page.</span>
+        </div>
+        <div id="masthead-visitor-cta" class="masthead-drop-hint">
+          <span id="archive-mode-badge" class="source-badge">PUBLIC EXHIBITION</span>
+          <span class="masthead-drop-note">Click any plate to inspect full details or copy a direct link.</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="filter-bar" class="filter-bar" aria-label="Filter and sort catalog">
+      <div class="container filter-bar-inner">
+        <div id="age-tabs" class="age-tabs" role="tablist" aria-label="Filter by age volume"></div>
+
+        <button id="mobile-filter-toggle" class="btn btn-sm mobile-filter-toggle" type="button" aria-expanded="false">
+          Filter &amp; Sort
+        </button>
+
+        <div id="filter-controls" class="filter-controls">
+          <select id="subject-filter" class="filter-select" aria-label="Filter by subject class"></select>
+          <select id="sort-select" class="filter-select" aria-label="Sort artworks">
+            <option value="date-desc">Newest first</option>
+            <option value="date-asc">Oldest first</option>
+            <option value="call-asc">Call No. ↑ (000→999)</option>
+            <option value="call-desc">Call No. ↓ (999→000)</option>
+          </select>
+          <input id="search-input" class="filter-search" type="search" placeholder="Search archive…" aria-label="Search artworks" />
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <div id="app-view"></div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span id="footer-colophon">Dov’s Archive · Curated family collection</span>
+      <div style="display:flex;align-items:center;gap:1.15rem;flex-wrap:wrap;">
+        <span id="footer-taxonomy-rule">ARC · [Age·Subject].[YYMM]-[Seq]</span>
+        <button id="footer-curator-btn" class="footer-link" type="button">Curator Sign In</button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Floating Hover Preview for Index Ledger -->
+  <div id="floating-preview" class="floating-preview" aria-hidden="true">
+    <img id="floating-preview-img" alt="" />
+    <div class="floating-preview-cap">
+      <span id="floating-preview-call"></span>
+      <span id="floating-preview-age"></span>
+    </div>
+  </div>
+
+  <!-- Global Drag & Drop Curtain (Curator Mode Only) -->
+  <div id="global-drop-curtain" class="global-drop-curtain" aria-hidden="true">
+    <div class="global-drop-box">
+      <p class="masthead-kicker">INTAKE READY</p>
+      <p class="serif" style="font-size: 1.85rem; margin: 0 0 0.5rem;">Drop artworks to inspect metadata</p>
+      <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">
+        EXIF capture dates, dimensions, camera tags, age &amp; Archival Taxonomy call numbers are read locally before publishing.
+      </p>
+    </div>
+  </div>
+
+  <!-- Curator Sign-In Modal -->
+  <div id="auth-overlay" class="overlay is-centered" aria-hidden="true">
+    <div class="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+      <div class="drawer-header" style="padding: 1.15rem 1.4rem;">
+        <div>
+          <p class="masthead-kicker" style="margin-bottom: 0.15rem;">CURATOR ACCESS</p>
+          <h2 id="auth-modal-title" class="drawer-title">Sign In to Curate</h2>
+        </div>
+        <button id="close-auth-btn" class="btn btn-ghost" type="button" aria-label="Close sign in">Close ✕</button>
+      </div>
+      <div id="auth-modal-body" style="padding: 1.4rem; display: flex; flex-direction: column; gap: 1rem;"></div>
+    </div>
+  </div>
+
+  <!-- Deposit / Metadata Examiner Slide-Over Drawer -->
+  <div id="deposit-overlay" class="overlay" aria-hidden="true">
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="deposit-drawer-title">
+      <div class="drawer-header">
+        <div>
+          <p class="masthead-kicker" style="margin-bottom: 0.15rem;">ACCESSION INTAKE</p>
+          <h2 id="deposit-drawer-title" class="drawer-title">Deposit &amp; Examine Metadata</h2>
+        </div>
+        <button id="close-deposit-btn" class="btn btn-ghost" type="button" aria-label="Close deposit drawer">Close ✕</button>
+      </div>
+
+      <div class="drawer-body">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose or drop artwork image files">
+          <input id="file-input" class="sr-only" type="file" multiple accept="image/*,.heic,.heif" />
+          <p class="dropzone-title">Drop photos of artwork here, or browse</p>
+          <p class="dropzone-sub">Reads EXIF DateTimeOriginal · XMP · PNG chunks · Filename dates · Pigment palette</p>
+          <div style="margin-top: 0.9rem; display: flex; justify-content: center; gap: 1rem; flex-wrap: wrap;">
+            <span class="editorial-link" style="font-size: 0.78rem;">Select images</span>
+            <button id="run-exif-sample-btn" class="editorial-link" type="button" style="font-size: 0.78rem; color: var(--ink-secondary);">
+              Test with sample EXIF photo
+            </button>
+          </div>
+        </div>
+
+        <div id="intake-queue"></div>
+      </div>
+
+      <div class="drawer-footer">
+        <span id="intake-status" class="mono" style="font-size: 0.74rem; color: var(--ink-muted);">No files queued</span>
+        <div style="display: flex; gap: 0.5rem;">
+          <button id="clear-queue-btn" class="btn btn-sm" type="button" hidden>Clear</button>
+          <button id="commit-intake-btn" class="btn btn-primary" type="button" disabled>Publish Artwork</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Archive Settings & Taxonomy Editor Drawer -->
+  <div id="settings-overlay" class="overlay" aria-hidden="true">
+    <aside class="drawer" style="max-width: 560px;" role="dialog" aria-modal="true" aria-labelledby="settings-drawer-title">
+      <div class="drawer-header">
+        <div>
+          <p class="masthead-kicker" style="margin-bottom: 0.15rem;">ARCHIVE COLOPHON</p>
+          <h2 id="settings-drawer-title" class="drawer-title">Settings &amp; Taxonomy</h2>
+        </div>
+        <button id="close-settings-btn" class="btn btn-ghost" type="button" aria-label="Close settings">Close ✕</button>
+      </div>
+
+      <div class="drawer-tabs" role="tablist">
+        <button id="settings-tab-profile" class="drawer-tab is-active" type="button" data-settings-tab="profile">Profile &amp; Backup</button>
+        <button id="settings-tab-taxonomy" class="drawer-tab" type="button" data-settings-tab="taxonomy">Taxonomy Classes</button>
+      </div>
+
+      <div class="drawer-body">
+        <div id="settings-panel-profile" class="settings-panel">
+          <div id="backend-status-banner" class="status-banner"></div>
+
+          <form id="settings-form" style="display: flex; flex-direction: column; gap: 1.1rem;">
+            <div class="field">
+              <label for="setting-child-name">Artist’s Name</label>
+              <input id="setting-child-name" class="input" type="text" maxlength="40" required />
+            </div>
+            <div class="field">
+              <label for="setting-birthdate">Birthdate (drives age &amp; volume hundreds)</label>
+              <input id="setting-birthdate" class="input mono" type="date" required />
+              <span class="mono" style="font-size: 0.7rem; color: var(--ink-muted);">
+                Changing birthdate automatically recalculates every age &amp; call number for all visitors.
+              </span>
+            </div>
+            <div class="field">
+              <label for="setting-subtitle">Archive Description</label>
+              <textarea id="setting-subtitle" class="textarea" maxlength="240"></textarea>
+            </div>
+            <div>
+              <button class="btn btn-primary" type="submit">Save &amp; Re-index Catalog</button>
+            </div>
+          </form>
+
+          <div style="border-top: 1px solid var(--rule); padding-top: 1.25rem; display: flex; flex-direction: column; gap: 0.75rem;">
+            <p class="masthead-kicker" style="margin: 0;">PORTABILITY &amp; ARCHIVE DATA</p>
+            <p style="margin: 0; font-size: 0.84rem; color: var(--ink-secondary);">
+              Export a portable JSON backup of all catalog records, taxonomy classes, and notes — or import a previously exported archive.
+            </p>
+            <div style="display: flex; flex-wrap: wrap; gap: 0.6rem;">
+              <button id="export-json-btn" class="btn btn-sm" type="button">Export Archive (.json)</button>
+              <label class="btn btn-sm" style="cursor: pointer;">
+                Import Archive (.json)
+                <input id="import-json-input" class="sr-only" type="file" accept="application/json,.json" />
+              </label>
+            </div>
+          </div>
+
+          <div id="sample-controls-section" style="border-top: 1px solid var(--rule); padding-top: 1.25rem; display: flex; flex-direction: column; gap: 0.65rem;">
+            <p class="masthead-kicker" style="margin: 0;">SAMPLE COLLECTION</p>
+            <p id="sample-count-note" style="margin: 0; font-size: 0.84rem; color: var(--ink-secondary);"></p>
+            <div style="display: flex; flex-wrap: wrap; gap: 0.6rem;">
+              <button id="clear-samples-btn" class="btn btn-sm btn-danger" type="button">Remove sample works</button>
+              <button id="restore-samples-btn" class="btn btn-sm" type="button">Restore sample works</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="settings-panel-taxonomy" class="settings-panel" hidden>
+          <div id="taxonomy-editor-mount"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Plate Lightbox & Catalog Card Modal -->
+  <div id="lightbox-overlay" class="overlay is-centered" aria-hidden="true">
+    <div id="lightbox-panel" class="lightbox-panel" role="dialog" aria-modal="true" aria-label="Artwork plate inspector"></div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/src/app.js"></script>
+</body>
+</html>
