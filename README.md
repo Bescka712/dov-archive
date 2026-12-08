@@ -1,4 +1,4 @@
-# Dov’s Archive — Childhood Artwork Collection
+# The Dov Archive — Childhood Artwork Collection
 
 An editorial web archive for cataloging and sharing Dov’s childhood artwork under a customizable **Archival Taxonomy (`ARC`)**, with client-side binary EXIF/XMP/PNG/WebP/HEIC metadata extraction, automatic age calculation, pigment swatch sampling, and a live **Supabase + Vercel / Netlify** cloud backend.
 
@@ -51,7 +51,7 @@ Now you can open your live URL on your phone, tap **Curator Sign In** in the foo
 
 ## Google Drive Shared Folder Sync Setup (2 Minutes)
 
-Anyone you share your artwork Google Drive folder with (grandparents, teachers, babysitters, or your own phone) can drop photos into that folder, and you can pull new photos straight into Dov’s Archive with automatic EXIF date reading, age calculation, pigment sampling, and duplicate detection.
+Anyone you share your artwork Google Drive folder with (grandparents, teachers, babysitters, or your own phone) can drop photos into that folder, and you can pull new photos straight into The Dov Archive with automatic EXIF date reading, age calculation, pigment sampling, and duplicate detection.
 
 1. **Share the Google Drive folder (read-only link):**
    - Right-click the folder in Google Drive → **Share** → under **General access**, choose **Anyone with the link → Viewer**.

@@ -247,9 +247,9 @@ async function copyText(text, okMsg) {
 
 function renderChrome() {
   const isCurator = state.auth.isCurator;
-  const name = (state.profile.childName || 'Archive').trim();
-  const possessive = name.endsWith('s') ? `${name}’` : `${name}’s`;
-  document.title = `${name} — Childhood Artwork Archive & ${state.taxonomy.systemName}`;
+  const name = (state.profile.childName || 'Dov').trim();
+  const archiveName = `The ${name} Archive`;
+  document.title = `${archiveName} — Childhood Artwork Collection`;
   document.getElementById('header-child-name').textContent = name.toUpperCase();
 
   // Public Visitor Mode vs. Curator Mode controls
@@ -274,8 +274,8 @@ function renderChrome() {
   }
 
   document.getElementById('footer-colophon').textContent = isCloudConfigured
-    ? `${possessive} Archive · Live shared exhibition`
-    : `${possessive} Archive · Local demo mode (add Supabase keys in .env.local to publish live)`;
+    ? `${archiveName} · Live shared exhibition`
+    : `${archiveName} · Local demo mode (add Supabase keys in .env.local to publish live)`;
 
   const indexed = getIndexedArtworks();
   const years = indexed.map((x) => x.date?.slice(0, 4)).filter(Boolean).sort();
@@ -290,7 +290,7 @@ function renderChrome() {
 
   document.getElementById('masthead-kicker').textContent =
     `CATALOG OF CHILDHOOD WORKS · ${span} · ${indexed.length} ${plateWord} · ${volumes} AGE ${volWord}`;
-  document.getElementById('masthead-title').innerHTML = `${esc(possessive)} <em>Archive</em>`;
+  document.getElementById('masthead-title').innerHTML = `The ${esc(name)} <em>Archive</em>`;
   document.getElementById('masthead-subtitle').textContent = state.profile.subtitle;
   document.getElementById('footer-taxonomy-rule').textContent =
     `${state.taxonomy.codePrefix} · [Age·Subject].[YYMM]-[Seq]`;
@@ -1285,7 +1285,7 @@ function renderApp() {
   const mount = document.getElementById('app-view');
 
   if (state.loading) {
-    mount.innerHTML = `<div class="empty-state"><p class="mono" style="font-size:0.8rem;">Loading ${esc(state.profile.childName)}’s archive…</p></div>`;
+    mount.innerHTML = `<div class="empty-state"><p class="mono" style="font-size:0.8rem;">Loading The ${esc(state.profile.childName)} Archive…</p></div>`;
     return;
   }
 
@@ -1735,7 +1735,7 @@ async function commitIntakeQueue() {
     renderApp();
     showToast(
       isCloudConfigured
-        ? `Published ${published} ${published === 1 ? 'artwork' : 'artworks'} live to ${state.profile.childName}’s Archive.`
+        ? `Published ${published} ${published === 1 ? 'artwork' : 'artworks'} live to The ${state.profile.childName} Archive.`
         : `Cataloged ${published} ${published === 1 ? 'artwork' : 'artworks'} locally.`
     );
   } catch (err) {
@@ -2475,7 +2475,7 @@ function downloadArchivalPlacard(item) {
   ctx.fillStyle = '#6E6A62';
   ctx.textAlign = 'right';
   ctx.font = '400 22px "IBM Plex Mono", monospace';
-  ctx.fillText(`${state.profile.childName.toUpperCase()} ARCHIVE`, canvas.width - 76, 102);
+  ctx.fillText(`THE ${state.profile.childName.toUpperCase()} ARCHIVE`, canvas.width - 76, 102);
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#161513';
@@ -2797,7 +2797,7 @@ function bindEvents() {
   });
 
   document.getElementById('share-archive-btn').addEventListener('click', () => {
-    copyText(plateShareUrl(null), `Copied link to ${state.profile.childName}’s Archive.`);
+    copyText(plateShareUrl(null), `Copied link to The ${state.profile.childName} Archive.`);
   });
 
   const savedTheme = localStorage.getItem('archive_theme');
