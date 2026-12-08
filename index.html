@@ -67,7 +67,7 @@
         </div>
         <div id="masthead-visitor-cta" class="masthead-drop-hint">
           <span id="archive-mode-badge" class="source-badge">PUBLIC EXHIBITION</span>
-          <span class="masthead-drop-note">Click any artwork thumbnail to expand details, or switch to Expanded Details view.</span>
+          <span class="masthead-drop-note">Click any artwork to inspect full plate details &amp; story.</span>
         </div>
       </div>
     </section>
@@ -85,6 +85,8 @@
           <select id="sort-select" class="filter-select" aria-label="Sort artworks">
             <option value="date-desc">Newest first</option>
             <option value="date-asc">Oldest first</option>
+            <option value="color">By color spectrum</option>
+            <option value="random">Shuffle order</option>
             <option value="call-asc">Call No. ↑ (000→999)</option>
             <option value="call-desc">Call No. ↓ (999→000)</option>
           </select>
@@ -93,7 +95,7 @@
       </div>
     </section>
 
-    <div class="container">
+    <div id="app-view-container" class="container app-view-container">
       <div id="app-view"></div>
     </div>
   </main>
