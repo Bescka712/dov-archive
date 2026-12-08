@@ -51,11 +51,12 @@ const state = {
   taxonomy: normalizeTaxonomy(DEFAULT_TAXONOMY),
   artworks: [],
   view: 'exhibition', // 'exhibition' | 'index' | 'shelves' | 'taxonomy'
-  exhibitionLayout: 'wall', // 'wall' (varying-size thumbnails) | 'editorial' (expanded full details)
+  exhibitionLayout: 'timeline', // 'timeline' (year timeline + Cosmos masonry) | 'canvas' (pure Cosmos wall) | 'editorial' (expanded details)
   shelvesGroupBy: 'age', // 'age' | 'subject' | 'year'
   filterAge: 'all',
   filterSubject: 'all',
   sortBy: 'date-desc',
+  shuffleOrder: new Map(),
   search: '',
   settingsTab: 'profile',
   depositTab: 'files', // 'files' | 'drive'
@@ -91,6 +92,56 @@ function esc(str) {
 
 function uid(prefix = 'q') {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function hexToHsl(hex) {
+  const clean = String(hex || '').replace('#', '').trim();
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return { h: 0, s: 0, l: 0.5 };
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const d = max - min;
+  if (d === 0) return { h: 0, s: 0, l };
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+  else if (max === g) h = ((b - r) / d + 2) * 60;
+  else h = ((r - g) / d + 4) * 60;
+  return { h, s, l };
+}
+
+function getDominantVibrantColor(palette) {
+  if (!Array.isArray(palette) || !palette.length) return null;
+  let best = null;
+  let bestScore = -1;
+  for (const hex of palette.slice(0, 4)) {
+    const hsl = hexToHsl(hex);
+    const score = hsl.s * (1 - Math.abs(hsl.l - 0.48) * 1.15);
+    if (score > bestScore) {
+      bestScore = score;
+      best = { hex, ...hsl };
+    }
+  }
+  return best;
+}
+
+function getArtworkColorRank(item) {
+  const dom = getDominantVibrantColor(item.palette);
+  if (!dom) return 2000;
+  if (dom.s < 0.14) return 1000 + (1 - dom.l) * 100;
+  // Rotate red-warm hues cleanly around 0° so crimson → amber → yellow → green → blue → violet flows continuously
+  const shiftedHue = (dom.h + 15) % 360;
+  return shiftedHue + (1 - dom.l) * 0.01;
+}
+
+function reseedShuffle(artworks) {
+  state.shuffleOrder = new Map();
+  for (const art of artworks) {
+    state.shuffleOrder.set(art.id, Math.random());
+  }
 }
 
 function getIndexedArtworks() {
@@ -138,9 +189,17 @@ function getFilteredArtworks() {
     return true;
   });
 
+  if (state.sortBy === 'random') {
+    for (const item of filtered) {
+      if (!state.shuffleOrder.has(item.id)) state.shuffleOrder.set(item.id, Math.random());
+    }
+  }
+
   filtered.sort((a, b) => {
     if (state.sortBy === 'date-desc') return `${b.date}T${b.time || ''}`.localeCompare(`${a.date}T${a.time || ''}`);
     if (state.sortBy === 'date-asc') return `${a.date}T${a.time || ''}`.localeCompare(`${b.date}T${b.time || ''}`);
+    if (state.sortBy === 'color') return getArtworkColorRank(a) - getArtworkColorRank(b);
+    if (state.sortBy === 'random') return (state.shuffleOrder.get(a.id) || 0) - (state.shuffleOrder.get(b.id) || 0);
     if (state.sortBy === 'call-asc') return a.call.code.localeCompare(b.call.code);
     if (state.sortBy === 'call-desc') return b.call.code.localeCompare(a.call.code);
     return 0;
@@ -239,6 +298,9 @@ function renderChrome() {
   document.querySelectorAll('.nav-link').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.view === state.view);
   });
+
+  document.body.dataset.view = state.view;
+  document.body.dataset.layout = state.exhibitionLayout;
 
   document.getElementById('filter-bar').hidden = state.view === 'taxonomy' || state.loading;
   renderFilterRibbon(indexed);
@@ -340,136 +402,493 @@ function renderEmptyState() {
   `;
 }
 
-function buildWallTileSpans(count) {
-  const fullBlock = [
-    'wall-c6 wall-r2',
-    'wall-c3 wall-r1',
-    'wall-c3 wall-r1',
-    'wall-c6 wall-r1',
-    'wall-c7 wall-r1',
-    'wall-c5 wall-r1',
-    'wall-c3 wall-r1',
-    'wall-c3 wall-r1',
-    'wall-c6 wall-r2',
-    'wall-c6 wall-r1',
-  ];
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-  const tails = {
-    0: [],
-    1: ['wall-c12 wall-r2'],
-    2: ['wall-c7 wall-r2', 'wall-c5 wall-r2'],
-    3: ['wall-c6 wall-r2', 'wall-c6 wall-r1', 'wall-c6 wall-r1'],
-    4: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r1'],
-    5: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c3 wall-r1'],
-    6: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r1', 'wall-c7 wall-r1', 'wall-c5 wall-r1'],
-    7: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r1', 'wall-c5 wall-r1', 'wall-c4 wall-r1', 'wall-c3 wall-r1'],
-    8: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r1', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r2', 'wall-c6 wall-r1'],
-    9: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r1', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1'],
-  };
-
-  const spans = [];
-  const fullChunks = Math.floor(count / 10);
-  for (let i = 0; i < fullChunks; i += 1) spans.push(...fullBlock);
-  const rem = count % 10;
-  if (rem === 1 && count > 1) {
-    spans.push('wall-c12 wall-r1');
-  } else if (rem === 2 && count > 2) {
-    spans.push('wall-c7 wall-r1', 'wall-c5 wall-r1');
-  } else if (rem === 3 && count > 3) {
-    spans.push('wall-c5 wall-r1', 'wall-c4 wall-r1', 'wall-c3 wall-r1');
-  } else {
-    spans.push(...tails[rem]);
-  }
-  return spans;
+function getViewportTier() {
+  const w = window.innerWidth || 1280;
+  if (w >= 1400) return 'xl';
+  if (w >= 1200) return 'lg';
+  if (w >= 960) return 'md';
+  if (w >= 640) return 'sm';
+  return 'xs';
 }
 
-function renderExhibitionToolbar(items) {
-  const isWall = state.exhibitionLayout === 'wall';
-  const countLabel = `${items.length} ${items.length === 1 ? 'plate' : 'plates'}`;
-  return `
-    <div class="exhibition-toolbar">
-      <span class="mono" style="font-size:0.74rem;color:var(--ink-muted);">
-        ${
-          isWall
-            ? `${countLabel} · Click any thumbnail to expand details`
-            : `${countLabel} · Expanded details view`
+function getMasonryColCount(mode, itemCount) {
+  const w = window.innerWidth || 1280;
+  let maxCols;
+  if (mode === 'canvas') {
+    if (w >= 1400) maxCols = 5;
+    else if (w >= 1060) maxCols = 4;
+    else if (w >= 680) maxCols = 3;
+    else maxCols = 2;
+  } else {
+    // Timeline sits beside the sticky year rail on >= 960px
+    if (w >= 1320) maxCols = 4;
+    else if (w >= 680) maxCols = 3;
+    else maxCols = 2;
+  }
+  return Math.max(1, Math.min(maxCols, itemCount));
+}
+
+function distributeBalancedColumns(items, colCount) {
+  const cols = Array.from({ length: colCount }, () => ({ height: 0, items: [] }));
+  items.forEach((item, globalIdx) => {
+    let shortest = cols[0];
+    for (let i = 1; i < cols.length; i += 1) {
+      if (cols[i].height < shortest.height) shortest = cols[i];
+    }
+    const w = Number(item.metadata?.width) || 0;
+    const h = Number(item.metadata?.height) || 0;
+    const aspectHeight = w > 0 && h > 0 ? Math.min(2.1, Math.max(0.55, h / w)) : 1.05;
+    shortest.items.push({ item, globalIdx });
+    shortest.height += aspectHeight + 0.16;
+  });
+  return cols;
+}
+
+function getYearSummary(list) {
+  const ages = list.map((x) => x.age?.years).filter((n) => typeof n === 'number' && !Number.isNaN(n));
+  let ageLabel = '';
+  if (ages.length) {
+    const minAge = Math.min(...ages);
+    const maxAge = Math.max(...ages);
+    if (minAge === maxAge) ageLabel = minAge === 0 ? 'Under 1' : `Age ${minAge}`;
+    else ageLabel = `Age ${minAge}–${maxAge}`;
+  }
+
+  const months = [
+    ...new Set(
+      list
+        .map((x) => {
+          const m = Number(x.date?.slice(5, 7));
+          return m >= 1 && m <= 12 ? m : null;
+        })
+        .filter(Boolean)
+    ),
+  ].sort((a, b) => a - b);
+
+  let monthRange = '';
+  if (months.length === 1) monthRange = SHORT_MONTHS[months[0] - 1];
+  else if (months.length > 1) monthRange = `${SHORT_MONTHS[months[0] - 1]} – ${SHORT_MONTHS[months[months.length - 1] - 1]}`;
+
+  // Build a representative pigment strip for this year (up to 5 distinct colors)
+  const palette = [];
+  const seen = new Set();
+  for (const item of list) {
+    const dom = getDominantVibrantColor(item.palette);
+    const hex = dom?.hex || item.palette?.[0];
+    if (hex && !seen.has(hex.toLowerCase())) {
+      seen.add(hex.toLowerCase());
+      palette.push(hex);
+      if (palette.length >= 5) break;
+    }
+  }
+  if (palette.length < 5) {
+    for (const item of list) {
+      for (const hex of item.palette || []) {
+        if (!seen.has(hex.toLowerCase())) {
+          seen.add(hex.toLowerCase());
+          palette.push(hex);
+          if (palette.length >= 5) break;
         }
-      </span>
-      <div class="segmented" role="group" aria-label="Homepage view style">
-        <button id="layout-wall-btn" type="button" data-exhibition-layout="wall" class="${isWall ? 'is-active' : ''}" aria-pressed="${isWall}">
-          <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
-            <rect x="1" y="1" width="6" height="7" />
-            <rect x="9" y="1" width="4" height="4" />
-            <rect x="9" y="7" width="4" height="6" />
-            <rect x="1" y="10" width="6" height="3" />
-          </svg>
-          <span>Thumbnails</span>
-        </button>
-        <button id="layout-editorial-btn" type="button" data-exhibition-layout="editorial" class="${!isWall ? 'is-active' : ''}" aria-pressed="${!isWall}">
-          <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
-            <rect x="1" y="1.5" width="6.5" height="5" />
-            <line x1="9.5" y1="2.5" x2="13" y2="2.5" />
-            <line x1="9.5" y1="5" x2="12.5" y2="5" />
-            <rect x="6.5" y="8" width="6.5" height="4.5" />
-            <line x1="1" y1="9.2" x2="4.5" y2="9.2" />
-            <line x1="1" y1="11.5" x2="4" y2="11.5" />
-          </svg>
-          <span>Expanded Details</span>
-        </button>
+      }
+      if (palette.length >= 5) break;
+    }
+  }
+
+  return { ageLabel, monthRange, palette };
+}
+
+function formatMonthTag(dateStr, includeYear) {
+  if (!dateStr) return '';
+  const m = Number(dateStr.slice(5, 7));
+  const y = dateStr.slice(0, 4);
+  if (m >= 1 && m <= 12) return includeYear ? `${SHORT_MONTHS[m - 1]} ${y}` : SHORT_MONTHS[m - 1];
+  return includeYear ? y : '';
+}
+
+function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3, delayIndex = 0 } = {}) {
+  const imgSrc = colCount <= 2 ? item.imageSrc : item.thumbSrc || item.imageSrc;
+  const dateTag = formatMonthTag(item.date, showYear);
+  const metaLine = [dateTag, item.age.short, item.call.subjectLabel].filter(Boolean).join(' · ');
+  const mobileMeta = [dateTag, item.age.short].filter(Boolean).join(' · ');
+  const dots = (item.palette || [])
+    .slice(0, 3)
+    .map((hex) => `<span class="cosmos-dot" style="background:${esc(hex)}"></span>`)
+    .join('');
+
+  return `
+    <figure
+      class="cosmos-plate"
+      data-open-lightbox="${esc(item.id)}"
+      tabindex="0"
+      role="button"
+      style="--plate-delay:${Math.min(delayIndex * 26, 260)}ms"
+      aria-label="Inspect ${esc(item.title)} (${esc(item.age.label)}, ${esc(formatShortDate(item.date))})"
+    >
+      <div class="cosmos-plate-media">
+        ${item.favorite ? '<span class="cosmos-star" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
+        <img
+          src="${esc(imgSrc)}"
+          alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}"
+          ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''}
+          ${eager ? 'fetchpriority="high"' : 'loading="lazy"'}
+          decoding="async"
+        />
+        <div class="cosmos-plate-overlay" aria-hidden="true">
+          <div class="cosmos-overlay-top">
+            <span class="cosmos-overlay-code">${esc(item.call.code)}</span>
+            ${dots ? `<span class="cosmos-overlay-dots">${dots}</span>` : ''}
+          </div>
+          <div class="cosmos-overlay-bottom">
+            <span class="cosmos-overlay-title">${esc(item.title)}</span>
+            <span class="cosmos-overlay-meta">${esc(metaLine)}</span>
+          </div>
+        </div>
       </div>
-    </div>
+      <figcaption class="cosmos-plate-mobile-cap">
+        <span class="cosmos-mobile-title">${esc(item.title)}</span>
+        <span class="cosmos-mobile-meta">${esc(mobileMeta)}</span>
+      </figcaption>
+    </figure>
   `;
 }
 
-function renderExhibitionWall(items) {
-  const spans = buildWallTileSpans(items.length);
-  return `
-    ${renderExhibitionToolbar(items)}
-    <div class="wall-mosaic">
-      ${items
-        .map((item, idx) => {
-          const spanClass = spans[idx] || 'wall-c4 wall-r1';
-          const isHero = spanClass.includes('wall-r2');
-          const isWide = spanClass.includes('wall-c6') || spanClass.includes('wall-c7') || spanClass.includes('wall-c12');
-          const imgSrc = isHero ? item.imageSrc : item.thumbSrc || item.imageSrc;
-          const captionMeta = isWide ? `${item.call.code} · ${item.age.short}` : item.age.short;
+function renderBalancedMasonry(items, { mode = 'timeline', showYear = false, eagerCount = 6 } = {}) {
+  const colCount = getMasonryColCount(mode, items.length);
+  const cols = distributeBalancedColumns(items, colCount);
+  const sizeMod =
+    mode === 'timeline'
+      ? items.length === 1
+        ? ' is-solo'
+        : items.length === 2
+        ? ' is-duo'
+        : items.length === 3
+        ? ' is-trio'
+        : ''
+      : ' is-canvas';
 
-          return `
-            <figure
-              class="wall-tile ${spanClass}"
-              data-open-lightbox="${esc(item.id)}"
-              tabindex="0"
-              role="button"
-              aria-label="Expand details for ${esc(item.title)} (${esc(item.age.label)})"
-            >
-              <div class="wall-stage">
-                ${item.favorite ? '<span class="wall-star-mark" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
-                <img
-                  src="${esc(imgSrc)}"
-                  alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}"
-                  ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''}
-                  decoding="async"
-                />
-                <span class="wall-expand-pill">Expand ↗</span>
-              </div>
-              <figcaption class="wall-caption">
-                <span class="wall-caption-title">${esc(item.title)}</span>
-                <span class="wall-caption-meta">${esc(captionMeta)}</span>
-              </figcaption>
-            </figure>
-          `;
-        })
+  return `
+    <div class="cosmos-masonry${sizeMod}" data-cols="${colCount}">
+      ${cols
+        .map(
+          (col) => `
+          <div class="cosmos-col">
+            ${col.items
+              .map(({ item, globalIdx }) =>
+                renderCosmosPlate(item, {
+                  eager: globalIdx < eagerCount,
+                  showYear,
+                  colCount,
+                  delayIndex: globalIdx,
+                })
+              )
+              .join('')}
+          </div>
+        `
+        )
         .join('')}
     </div>
   `;
 }
 
+function renderExhibitionToolbar(items, timelineYears = []) {
+  const layout = state.exhibitionLayout;
+  const sort = state.sortBy;
+  const allIndexed = getIndexedArtworks();
+
+  // Build Cosmos-style subject thumbnail chips from full catalog so choosing one keeps sibling chips visible
+  const subjectRep = new Map();
+  const subjectCounts = new Map();
+  for (const it of allIndexed) {
+    const sid = it.call.subjectId;
+    subjectCounts.set(sid, (subjectCounts.get(sid) || 0) + 1);
+    if (!subjectRep.has(sid) || it.favorite) {
+      subjectRep.set(sid, it.thumbSrc || it.imageSrc);
+    }
+  }
+
+  const activeSubjects = getSortedSubjects().filter((s) => (subjectCounts.get(s.id) || 0) > 0);
+  const showSubjectChips = activeSubjects.length >= 2;
+  const hasActiveFilters = state.filterAge !== 'all' || state.filterSubject !== 'all' || state.search.trim() !== '';
+
+  const subjectChipsHtml = showSubjectChips
+    ? `
+      <div class="cosmos-chip-strip" role="group" aria-label="Filter by theme">
+        <button
+          type="button"
+          class="cosmos-chip ${state.filterSubject === 'all' ? 'is-active' : ''}"
+          data-quick-subject="all"
+          aria-pressed="${state.filterSubject === 'all'}"
+        >
+          <span>All works</span>
+          <span class="cosmos-chip-count">${allIndexed.length}</span>
+        </button>
+        ${activeSubjects
+          .map((s) => {
+            const active = state.filterSubject === s.id;
+            const thumb = subjectRep.get(s.id);
+            const cnt = subjectCounts.get(s.id) || 0;
+            return `
+              <button
+                type="button"
+                class="cosmos-chip has-thumb ${active ? 'is-active' : ''}"
+                data-quick-subject="${esc(s.id)}"
+                aria-pressed="${active}"
+              >
+                ${thumb ? `<img class="cosmos-chip-thumb" src="${esc(thumb)}" alt="" decoding="async" />` : ''}
+                <span>${esc(s.label)}</span>
+                <span class="cosmos-chip-count">${cnt}</span>
+              </button>
+            `;
+          })
+          .join('')}
+        ${
+          hasActiveFilters
+            ? `<button id="reset-filters-btn" type="button" class="cosmos-chip cosmos-chip-reset">Reset ✕</button>`
+            : ''
+        }
+      </div>
+    `
+    : '';
+
+  const yearJumpHtml =
+    layout === 'timeline' && timelineYears.length >= 2
+      ? `
+        <div class="timeline-inline-jumps" role="navigation" aria-label="Jump to year">
+          <span class="cosmos-deck-label">JUMP</span>
+          ${timelineYears
+            .map(
+              (yr) =>
+                `<button type="button" class="timeline-jump-pill" data-jump-year="${esc(yr)}">${esc(yr)}</button>`
+            )
+            .join('')}
+        </div>
+      `
+      : '';
+
+  return `
+    <div class="gallery-deck">
+      <div class="gallery-deck-main">
+        <div class="cosmos-pill-group" role="group" aria-label="Homepage view">
+          <button
+            id="layout-timeline-btn"
+            type="button"
+            data-exhibition-layout="timeline"
+            class="cosmos-pill-btn ${layout === 'timeline' ? 'is-active' : ''}"
+            aria-pressed="${layout === 'timeline'}"
+          >
+            <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+              <line x1="2.5" y1="1.5" x2="2.5" y2="12.5" />
+              <circle cx="2.5" cy="3.5" r="1.4" fill="currentColor" stroke="none" />
+              <circle cx="2.5" cy="10" r="1.4" fill="currentColor" stroke="none" />
+              <rect x="6" y="1.5" width="7" height="4.2" rx="0.6" />
+              <rect x="6" y="8" width="7" height="4.2" rx="0.6" />
+            </svg>
+            <span>Timeline</span>
+          </button>
+          <button
+            id="layout-canvas-btn"
+            type="button"
+            data-exhibition-layout="canvas"
+            class="cosmos-pill-btn ${layout === 'canvas' ? 'is-active' : ''}"
+            aria-pressed="${layout === 'canvas'}"
+          >
+            <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+              <rect x="1" y="1" width="3.3" height="6.5" rx="0.5" />
+              <rect x="5.4" y="1" width="3.3" height="4" rx="0.5" />
+              <rect x="9.7" y="1" width="3.3" height="7.5" rx="0.5" />
+              <rect x="1" y="9" width="3.3" height="4" rx="0.5" />
+              <rect x="5.4" y="6.5" width="3.3" height="6.5" rx="0.5" />
+              <rect x="9.7" y="10" width="3.3" height="3" rx="0.5" />
+            </svg>
+            <span>Canvas</span>
+          </button>
+          <button
+            id="layout-editorial-btn"
+            type="button"
+            data-exhibition-layout="editorial"
+            class="cosmos-pill-btn ${layout === 'editorial' ? 'is-active' : ''}"
+            aria-pressed="${layout === 'editorial'}"
+          >
+            <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+              <rect x="1" y="1.5" width="6.2" height="5" rx="0.5" />
+              <line x1="9" y1="2.7" x2="13" y2="2.7" />
+              <line x1="9" y1="5.2" x2="12.2" y2="5.2" />
+              <rect x="6.8" y="8" width="6.2" height="4.5" rx="0.5" />
+              <line x1="1" y1="9.2" x2="5" y2="9.2" />
+              <line x1="1" y1="11.5" x2="4.2" y2="11.5" />
+            </svg>
+            <span>Editorial</span>
+          </button>
+        </div>
+
+        <div class="gallery-deck-sort">
+          <span class="cosmos-deck-label">ARRANGE</span>
+          <div class="cosmos-pill-group is-subtle" role="group" aria-label="Sort artworks">
+            <button
+              type="button"
+              data-quick-sort="date-desc"
+              class="cosmos-pill-btn ${sort === 'date-desc' ? 'is-active' : ''}"
+              aria-pressed="${sort === 'date-desc'}"
+            >Newest</button>
+            <button
+              type="button"
+              data-quick-sort="date-asc"
+              class="cosmos-pill-btn ${sort === 'date-asc' ? 'is-active' : ''}"
+              aria-pressed="${sort === 'date-asc'}"
+            >Oldest</button>
+            <button
+              type="button"
+              data-quick-sort="color"
+              class="cosmos-pill-btn ${sort === 'color' ? 'is-active' : ''}"
+              aria-pressed="${sort === 'color'}"
+              title="Arrange artworks across the pigment color spectrum"
+            >
+              <span class="color-wheel-dots" aria-hidden="true">
+                <span style="background:#d85c3f"></span>
+                <span style="background:#e7bd48"></span>
+                <span style="background:#3675a4"></span>
+              </span>
+              <span>Color</span>
+            </button>
+            <button
+              type="button"
+              data-quick-sort="random"
+              class="cosmos-pill-btn ${sort === 'random' ? 'is-active' : ''}"
+              aria-pressed="${sort === 'random'}"
+              title="Shuffle artworks — click again for a new arrangement"
+            >
+              <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+                <path d="M1.5 4h2.2c1.2 0 1.8.8 2.6 2l1.4 2c.8 1.2 1.4 2 2.6 2h2.2" />
+                <path d="M10.8 8.3 12.5 10l-1.7 1.7" />
+                <path d="M1.5 10h2.2c1.2 0 1.8-.8 2.6-2l1.4-2c.8-1.2 1.4-2 2.6-2h2.2" />
+                <path d="M10.8 2.3 12.5 4l-1.7 1.7" />
+              </svg>
+              <span>Shuffle</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      ${subjectChipsHtml || yearJumpHtml ? `<div class="gallery-deck-sub">${subjectChipsHtml}${yearJumpHtml}</div>` : ''}
+    </div>
+  `;
+}
+
+function renderExhibitionTimeline(items) {
+  const byYear = new Map();
+  for (const item of items) {
+    const year = item.date?.slice(0, 4) || 'Undated';
+    if (!byYear.has(year)) byYear.set(year, []);
+    byYear.get(year).push(item);
+  }
+
+  const ascendingYears = state.sortBy === 'date-asc' || state.sortBy === 'call-asc';
+  const years = [...byYear.keys()].sort((a, b) => {
+    if (a === 'Undated') return 1;
+    if (b === 'Undated') return -1;
+    return ascendingYears ? a.localeCompare(b) : b.localeCompare(a);
+  });
+
+  let runningEager = 6;
+  const sectionsHtml = years
+    .map((year, idx) => {
+      const list = byYear.get(year);
+      const summary = getYearSummary(list);
+      const eagerForYear = Math.max(0, runningEager);
+      runningEager -= list.length;
+
+      return `
+        <section
+          id="timeline-year-${esc(year)}"
+          class="timeline-year-section ${idx === 0 ? 'is-first is-in-view' : ''}"
+          data-timeline-year="${esc(year)}"
+          aria-labelledby="timeline-heading-${esc(year)}"
+        >
+          <aside class="timeline-year-aside">
+            <div class="timeline-year-sticky">
+              <span class="timeline-node" aria-hidden="true"></span>
+              <h2 id="timeline-heading-${esc(year)}" class="timeline-year-num">${esc(year)}</h2>
+              <div class="timeline-year-meta">
+                ${summary.ageLabel ? `<span class="timeline-year-age">${esc(summary.ageLabel)}</span>` : ''}
+                <span class="timeline-year-count">
+                  ${list.length} ${list.length === 1 ? 'work' : 'works'}${summary.monthRange ? ` · ${esc(summary.monthRange)}` : ''}
+                </span>
+              </div>
+              ${
+                summary.palette.length
+                  ? `<div class="timeline-year-palette" aria-label="Color palette of ${esc(year)}">
+                      ${summary.palette
+                        .map((hex) => `<span class="timeline-year-swatch" style="background:${esc(hex)}" title="${esc(hex)}"></span>`)
+                        .join('')}
+                    </div>`
+                  : ''
+              }
+            </div>
+          </aside>
+
+          <div class="timeline-year-wall">
+            ${renderBalancedMasonry(list, { mode: 'timeline', showYear: false, eagerCount: eagerForYear })}
+          </div>
+        </section>
+      `;
+    })
+    .join('');
+
+  const railHtml =
+    years.length >= 2
+      ? `
+        <nav class="timeline-rail" aria-label="Timeline years">
+          <span class="timeline-rail-track" aria-hidden="true"></span>
+          ${years
+            .map(
+              (year, idx) => `
+              <button
+                type="button"
+                class="timeline-rail-btn ${idx === 0 ? 'is-active' : ''}"
+                data-jump-year="${esc(year)}"
+                data-rail-year="${esc(year)}"
+                title="Jump to ${esc(year)} (${byYear.get(year).length} ${byYear.get(year).length === 1 ? 'work' : 'works'})"
+              >
+                <span class="timeline-rail-label">${esc(year)}</span>
+                <span class="timeline-rail-dot" aria-hidden="true"></span>
+              </button>
+            `
+            )
+            .join('')}
+        </nav>
+      `
+      : '';
+
+  return `
+    ${renderExhibitionToolbar(items, years)}
+    <div class="timeline-shell">
+      ${sectionsHtml}
+      ${railHtml}
+    </div>
+  `;
+}
+
+function renderExhibitionCanvas(items) {
+  return `
+    ${renderExhibitionToolbar(items, [])}
+    <div class="canvas-shell">
+      ${renderBalancedMasonry(items, { mode: 'canvas', showYear: true, eagerCount: 8 })}
+    </div>
+  `;
+}
+
 function renderExhibitionView(items) {
-  if (!items.length) return renderEmptyState();
-  if (state.exhibitionLayout === 'wall') return renderExhibitionWall(items);
+  const hasFilters = state.filterAge !== 'all' || state.filterSubject !== 'all' || state.search.trim() !== '';
+  if (!items.length) {
+    return `${hasFilters ? renderExhibitionToolbar(items, []) : ''}${renderEmptyState()}`;
+  }
+  if (state.exhibitionLayout === 'timeline') return renderExhibitionTimeline(items);
+  if (state.exhibitionLayout === 'canvas') return renderExhibitionCanvas(items);
   const isCurator = state.auth.isCurator;
   return `
-    ${renderExhibitionToolbar(items)}
+    ${renderExhibitionToolbar(items, [])}
     <div class="exhibition-stream">
       ${items
         .map((item, idx) => {
@@ -825,6 +1244,42 @@ function renderTaxonomyView() {
   `;
 }
 
+let timelineObserver = null;
+
+function setActiveTimelineYear(year) {
+  if (!year) return;
+  document.querySelectorAll('.timeline-rail-btn').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.railYear === year);
+  });
+  document.querySelectorAll('.timeline-year-section').forEach((sec) => {
+    sec.classList.toggle('is-in-view', sec.dataset.timelineYear === year);
+  });
+}
+
+function setupTimelineObserver() {
+  if (timelineObserver) {
+    timelineObserver.disconnect();
+    timelineObserver = null;
+  }
+  if (state.view !== 'exhibition' || state.exhibitionLayout !== 'timeline') return;
+  const sections = document.querySelectorAll('.timeline-year-section');
+  if (sections.length < 2 || typeof IntersectionObserver === 'undefined') return;
+
+  timelineObserver = new IntersectionObserver(
+    (entries) => {
+      const visible = entries
+        .filter((e) => e.isIntersecting)
+        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+      if (visible.length) {
+        setActiveTimelineYear(visible[0].target.dataset.timelineYear);
+      }
+    },
+    { rootMargin: '-18% 0px -58% 0px', threshold: 0 }
+  );
+
+  sections.forEach((sec) => timelineObserver.observe(sec));
+}
+
 function renderApp() {
   renderChrome();
   const mount = document.getElementById('app-view');
@@ -850,6 +1305,8 @@ function renderApp() {
   else if (state.view === 'index') mount.innerHTML = renderIndexView(items);
   else if (state.view === 'shelves') mount.innerHTML = renderShelvesView(items);
   else if (state.view === 'taxonomy') mount.innerHTML = renderTaxonomyView();
+
+  setupTimelineObserver();
 }
 
 // ============================================================================
@@ -2454,7 +2911,11 @@ function bindEvents() {
     if (btn) { state.filterAge = btn.dataset.age; renderApp(); }
   });
   document.getElementById('subject-filter').addEventListener('change', (e) => { state.filterSubject = e.target.value; renderApp(); });
-  document.getElementById('sort-select').addEventListener('change', (e) => { state.sortBy = e.target.value; renderApp(); });
+  document.getElementById('sort-select').addEventListener('change', (e) => {
+    state.sortBy = e.target.value;
+    if (state.sortBy === 'random') reseedShuffle(state.artworks);
+    renderApp();
+  });
   document.getElementById('search-input').addEventListener('input', (e) => { state.search = e.target.value; renderApp(); });
   document.getElementById('mobile-filter-toggle').addEventListener('click', (e) => {
     const open = document.getElementById('filter-controls').classList.toggle('is-open');
@@ -2498,8 +2959,37 @@ function bindEvents() {
 
     const layoutBtn = e.target.closest('[data-exhibition-layout]');
     if (layoutBtn) {
-      state.exhibitionLayout = layoutBtn.dataset.exhibitionLayout === 'editorial' ? 'editorial' : 'wall';
+      const next = layoutBtn.dataset.exhibitionLayout;
+      state.exhibitionLayout = ['timeline', 'canvas', 'editorial'].includes(next) ? next : 'timeline';
       renderApp();
+      return;
+    }
+
+    const quickSortBtn = e.target.closest('[data-quick-sort]');
+    if (quickSortBtn) {
+      const nextSort = quickSortBtn.dataset.quickSort;
+      state.sortBy = nextSort;
+      if (nextSort === 'random') reseedShuffle(state.artworks);
+      renderApp();
+      return;
+    }
+
+    const quickSubjBtn = e.target.closest('[data-quick-subject]');
+    if (quickSubjBtn) {
+      const chosen = quickSubjBtn.dataset.quickSubject;
+      state.filterSubject = chosen === 'all' || state.filterSubject === chosen ? 'all' : chosen;
+      renderApp();
+      return;
+    }
+
+    const jumpYearBtn = e.target.closest('[data-jump-year]');
+    if (jumpYearBtn) {
+      const yr = jumpYearBtn.dataset.jumpYear;
+      const target = document.getElementById(`timeline-year-${yr}`);
+      if (target) {
+        setActiveTimelineYear(yr);
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
       return;
     }
 
@@ -2971,12 +3461,32 @@ function bindEvents() {
       if (!state.auth.isCurator) openAuthModal();
     }
   });
+
+  // Rebalance multi-column masonry smoothly when crossing viewport breakpoints
+  let lastTier = getViewportTier();
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      const tier = getViewportTier();
+      if (tier !== lastTier) {
+        lastTier = tier;
+        if (state.view === 'exhibition' && (state.exhibitionLayout === 'timeline' || state.exhibitionLayout === 'canvas')) {
+          renderApp();
+        }
+      }
+    }, 120);
+  });
 }
 
 async function init() {
   const layoutParam = new URLSearchParams(window.location.search).get('layout');
   if (layoutParam === 'editorial' || layoutParam === 'details') {
     state.exhibitionLayout = 'editorial';
+  } else if (layoutParam === 'canvas' || layoutParam === 'wall') {
+    state.exhibitionLayout = 'canvas';
+  } else if (layoutParam === 'timeline') {
+    state.exhibitionLayout = 'timeline';
   }
   bindEvents();
   state.auth = await getAuthSession();
