@@ -147,7 +147,20 @@ export const SAMPLE_ARTWORKS = [
 // Supabase Client Setup (Activates Automatically When Env Vars Are Set)
 // ---------------------------------------------------------------------------
 
-const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+function normalizeSupabaseUrl(raw) {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const dashMatch = trimmed.match(/supabase\.com\/dashboard\/project\/([a-z0-9]+)/i);
+  if (dashMatch) return `https://${dashMatch[1]}.supabase.co`;
+  try {
+    const u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    return u.origin;
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+}
+
+const SUPABASE_URL = normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
 const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
 
 export const isCloudConfigured = Boolean(
@@ -271,38 +284,63 @@ function dataUrlToBlob(dataUrl) {
 // Unified Archive Backend API
 // ---------------------------------------------------------------------------
 
-export async function getAuthSession() {
+export async function resolveAuthFromSession(session) {
   if (!isCloudConfigured) {
     return {
       mode: 'local',
       user: null,
       isCurator: sessionStorage.getItem('dov_local_curator') === '1',
       notAllowlisted: false,
+      error: null,
     };
   }
-  const { data, error } = await supabase.auth.getSession();
-  if (error || !data?.session?.user) {
-    return { mode: 'cloud', user: null, isCurator: false, notAllowlisted: false };
+  if (!session?.user) {
+    return { mode: 'cloud', user: null, isCurator: false, notAllowlisted: false, error: null };
   }
-  const user = data.session.user;
-  const { data: curatorRow } = await supabase
+  const { data: curatorRow, error } = await supabase
     .from('archive_curators')
     .select('email')
-    .ilike('email', user.email || '')
+    .limit(1)
     .maybeSingle();
+
+  if (error) {
+    return {
+      mode: 'cloud',
+      user: session.user,
+      isCurator: false,
+      notAllowlisted: false,
+      error: error.message || 'Could not verify curator allowlist. Make sure supabase/schema.sql has been run.',
+    };
+  }
 
   return {
     mode: 'cloud',
-    user,
+    user: session.user,
     isCurator: Boolean(curatorRow),
     notAllowlisted: !curatorRow,
+    error: null,
   };
+}
+
+export async function getAuthSession() {
+  if (!isCloudConfigured) {
+    return resolveAuthFromSession(null);
+  }
+  const { data, error } = await supabase.auth.getSession();
+  if (error) {
+    return { mode: 'cloud', user: null, isCurator: false, notAllowlisted: false, error: error.message };
+  }
+  return resolveAuthFromSession(data?.session || null);
 }
 
 export function onAuthChange(callback) {
   if (!isCloudConfigured) return () => {};
-  const { data } = supabase.auth.onAuthStateChange(() => {
-    callback();
+  const { data } = supabase.auth.onAuthStateChange((event, session) => {
+    if (event === 'INITIAL_SESSION') return;
+    // Defer off Supabase GoTrue's internal auth lock to prevent deadlocks on subsequent queries
+    window.setTimeout(() => {
+      callback(event, session);
+    }, 0);
   });
   return () => data.subscription.unsubscribe();
 }
@@ -310,7 +348,7 @@ export function onAuthChange(callback) {
 export async function signInWithPassword(email, password) {
   if (!isCloudConfigured) {
     sessionStorage.setItem('dov_local_curator', '1');
-    return { error: null };
+    return { data: { session: null }, error: null };
   }
   return supabase.auth.signInWithPassword({ email: email.trim(), password });
 }
@@ -537,3 +575,50 @@ export async function saveLocalArtworksList(artworks) {
     await idbSet('artworks', artworks);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Google Drive Folder Sync Client (via Vercel Serverless /api/drive-*)
+// ---------------------------------------------------------------------------
+
+async function getCuratorAuthHeaders() {
+  if (!isCloudConfigured || !supabase) return {};
+  const { data } = await supabase.auth.getSession();
+  const token = data?.session?.access_token;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function listGoogleDriveFolder(folderInput) {
+  const headers = await getCuratorAuthHeaders();
+  const params = new URLSearchParams({ folderId: String(folderInput || '').trim() });
+  const res = await fetch(`/api/drive-list?${params.toString()}`, { headers, cache: 'no-store' });
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    const err = new Error(
+      'Google Drive sync endpoints (/api/drive-list) run automatically once deployed on Vercel (or locally with `npx vercel dev`).'
+    );
+    err.code = 'API_UNAVAILABLE';
+    throw err;
+  }
+
+  const body = await res.json();
+  if (!res.ok) {
+    const err = new Error(body?.error || `Drive scan failed (HTTP ${res.status})`);
+    err.code = body?.code || 'DRIVE_ERROR';
+    throw err;
+  }
+  return body;
+}
+
+export async function fetchDriveFileBytes(fileId, mode = 'media') {
+  const headers = await getCuratorAuthHeaders();
+  const params = new URLSearchParams({ fileId, mode });
+  const res = await fetch(`/api/drive-file?${params.toString()}`, { headers });
+  if (!res.ok) {
+    const msg = await res.text().catch(() => '');
+    throw new Error(msg || `Could not download file from Google Drive (HTTP ${res.status})`);
+  }
+  const blob = await res.blob();
+  return blob;
+}
+

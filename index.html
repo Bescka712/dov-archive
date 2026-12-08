@@ -59,12 +59,15 @@
           </p>
         </div>
         <div id="masthead-curator-cta" class="masthead-drop-hint" hidden>
-          <button id="masthead-upload-btn" class="editorial-link" type="button">Upload &amp; examine metadata ↗</button>
-          <span class="masthead-drop-note">Or drop image files anywhere on this page.</span>
+          <div style="display:flex;flex-wrap:wrap;gap:1.1rem;align-items:center;justify-content:flex-end;">
+            <button id="masthead-upload-btn" class="editorial-link" type="button">Upload &amp; examine metadata ↗</button>
+            <button id="masthead-drive-btn" class="editorial-link" type="button" style="color:var(--ink-secondary);">Pull from Google Drive ↗</button>
+          </div>
+          <span class="masthead-drop-note">Drop image files anywhere, or sync new art from your shared Drive folder.</span>
         </div>
         <div id="masthead-visitor-cta" class="masthead-drop-hint">
           <span id="archive-mode-badge" class="source-badge">PUBLIC EXHIBITION</span>
-          <span class="masthead-drop-note">Click any plate to inspect full details or copy a direct link.</span>
+          <span class="masthead-drop-note">Click any artwork thumbnail to expand details, or switch to Expanded Details view.</span>
         </div>
       </div>
     </section>
@@ -139,7 +142,7 @@
     </div>
   </div>
 
-  <!-- Deposit / Metadata Examiner Slide-Over Drawer -->
+  <!-- Deposit / Metadata Examiner & Google Drive Sync Drawer -->
   <div id="deposit-overlay" class="overlay" aria-hidden="true">
     <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="deposit-drawer-title">
       <div class="drawer-header">
@@ -150,23 +153,36 @@
         <button id="close-deposit-btn" class="btn btn-ghost" type="button" aria-label="Close deposit drawer">Close ✕</button>
       </div>
 
-      <div class="drawer-body">
-        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose or drop artwork image files">
-          <input id="file-input" class="sr-only" type="file" multiple accept="image/*,.heic,.heif" />
-          <p class="dropzone-title">Drop photos of artwork here, or browse</p>
-          <p class="dropzone-sub">Reads EXIF DateTimeOriginal · XMP · PNG chunks · Filename dates · Pigment palette</p>
-          <div style="margin-top: 0.9rem; display: flex; justify-content: center; gap: 1rem; flex-wrap: wrap;">
-            <span class="editorial-link" style="font-size: 0.78rem;">Select images</span>
-            <button id="run-exif-sample-btn" class="editorial-link" type="button" style="font-size: 0.78rem; color: var(--ink-secondary);">
-              Test with sample EXIF photo
-            </button>
-          </div>
-        </div>
-
-        <div id="intake-queue"></div>
+      <div class="drawer-tabs" role="tablist">
+        <button id="deposit-tab-files" class="drawer-tab is-active" type="button" data-deposit-tab="files">Upload Files</button>
+        <button id="deposit-tab-drive" class="drawer-tab" type="button" data-deposit-tab="drive">Google Drive</button>
       </div>
 
-      <div class="drawer-footer">
+      <div class="drawer-body">
+        <!-- Panel 1: Direct File Upload & Review Queue -->
+        <div id="deposit-panel-files" class="settings-panel">
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose or drop artwork image files">
+            <input id="file-input" class="sr-only" type="file" multiple accept="image/*,.heic,.heif" />
+            <p class="dropzone-title">Drop photos of artwork here, or browse</p>
+            <p class="dropzone-sub">Reads EXIF DateTimeOriginal · XMP · PNG chunks · Filename dates · Pigment palette</p>
+            <div style="margin-top: 0.9rem; display: flex; justify-content: center; gap: 1rem; flex-wrap: wrap;">
+              <span class="editorial-link" style="font-size: 0.78rem;">Select images</span>
+              <button id="run-exif-sample-btn" class="editorial-link" type="button" style="font-size: 0.78rem; color: var(--ink-secondary);">
+                Test with sample EXIF photo
+              </button>
+            </div>
+          </div>
+
+          <div id="intake-queue"></div>
+        </div>
+
+        <!-- Panel 2: Shared Google Drive Folder Sync -->
+        <div id="deposit-panel-drive" class="settings-panel" hidden>
+          <div id="drive-sync-mount"></div>
+        </div>
+      </div>
+
+      <div id="deposit-files-footer" class="drawer-footer">
         <span id="intake-status" class="mono" style="font-size: 0.74rem; color: var(--ink-muted);">No files queued</span>
         <div style="display: flex; gap: 0.5rem;">
           <button id="clear-queue-btn" class="btn btn-sm" type="button" hidden>Clear</button>
@@ -211,6 +227,13 @@
             <div class="field">
               <label for="setting-subtitle">Archive Description</label>
               <textarea id="setting-subtitle" class="textarea" maxlength="240"></textarea>
+            </div>
+            <div class="field">
+              <label for="setting-drive-folder">Shared Google Drive Folder URL or ID</label>
+              <input id="setting-drive-folder" class="input mono" type="text" placeholder="https://drive.google.com/drive/folders/..." />
+              <span class="mono" style="font-size: 0.7rem; color: var(--ink-muted);">
+                Any image dropped in this folder (shared “Anyone with the link → Viewer”) can be pulled in from + Deposit → Google Drive.
+              </span>
             </div>
             <div>
               <button class="btn btn-primary" type="submit">Save &amp; Re-index Catalog</button>

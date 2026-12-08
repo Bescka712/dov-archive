@@ -49,6 +49,28 @@ Now you can open your live URL on your phone, tap **Curator Sign In** in the foo
 
 ---
 
+## Google Drive Shared Folder Sync Setup (2 Minutes)
+
+Anyone you share your artwork Google Drive folder with (grandparents, teachers, babysitters, or your own phone) can drop photos into that folder, and you can pull new photos straight into Dov’s Archive with automatic EXIF date reading, age calculation, pigment sampling, and duplicate detection.
+
+1. **Share the Google Drive folder (read-only link):**
+   - Right-click the folder in Google Drive → **Share** → under **General access**, choose **Anyone with the link → Viewer**.
+   - Keep yourself and family contributors as **Editor** so they can upload artwork photos.
+2. **Create a free Google Cloud API Key (no credit card required):**
+   - Go to [Google Cloud Console — Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com), pick or create a project (e.g. `Dov Archive`), and click **Enable**.
+   - Open **APIs & Services → Credentials → + Create Credentials → API key** and copy the key.
+   - *(Optional)* Click the key → **API restrictions → Restrict key → Google Drive API** → **Save**.
+3. **Add the key to Vercel:**
+   - Open your Vercel project → **Settings → Environment Variables**.
+   - Add `GOOGLE_DRIVE_API_KEY` = your Google Cloud API key (checked for Production, Preview, Development).
+   - Go to **Deployments → ⋯ → Redeploy**.
+4. **Pull artwork anytime:**
+   - Sign in as Curator on your live site and click **Pull from Google Drive ↗** (or **+ Deposit → Google Drive**).
+   - New photos are pre-selected automatically while already-imported photos show **In Archive ✓**. Choose **Review in Examiner** to add titles/stories or **Quick Publish** to publish right away.
+   - Change the connected folder URL anytime in **Settings → Profile & Backup** (zero database changes required).
+
+---
+
 ## Local Development
 
 ```bash
@@ -57,6 +79,7 @@ cp .env.example .env.local
 # Optional: fill in VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.local
 # (Leaving them unset runs in Local Demo Mode using browser IndexedDB)
 npm run dev
+# To test /api/drive-* serverless routes locally, run: npx vercel dev
 ```
 
 ## Archival Taxonomy Format (`ARC`)

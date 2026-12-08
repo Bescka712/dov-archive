@@ -43,9 +43,20 @@ export const MEDIUM_OPTIONS = [
   'Mixed & Experimental',
 ];
 
+export const DEFAULT_DRIVE_FOLDER_ID = '1WQDuf1rEeIbJRw84h0fdujcuGJM9329-';
+
+export function extractDriveFolderId(input) {
+  const s = String(input || '').trim();
+  if (!s) return '';
+  const urlMatch = s.match(/\/folders\/([a-zA-Z0-9_-]{10,120})/) || s.match(/[?&]id=([a-zA-Z0-9_-]{10,120})/);
+  const candidate = urlMatch ? urlMatch[1] : s;
+  return /^[a-zA-Z0-9_-]{10,120}$/.test(candidate) ? candidate : '';
+}
+
 export const DEFAULT_TAXONOMY = {
   systemName: 'Archival Taxonomy',
   codePrefix: 'ARC',
+  driveFolderId: DEFAULT_DRIVE_FOLDER_ID,
   ageClasses: DEFAULT_AGE_CLASSES.map((c) => ({ ...c })),
   subjects: DEFAULT_SUBJECT_DIVISIONS.map((s) => ({ ...s })),
 };
@@ -78,6 +89,7 @@ export function normalizeTaxonomy(raw) {
   return {
     systemName: String(base.systemName || 'Archival Taxonomy').trim() || 'Archival Taxonomy',
     codePrefix: String(base.codePrefix || 'ARC').trim().toUpperCase().slice(0, 8) || 'ARC',
+    driveFolderId: extractDriveFolderId(base.driveFolderId) || DEFAULT_DRIVE_FOLDER_ID,
     ageClasses,
     subjects,
   };

@@ -1,8 +1,11 @@
 import './styles.css';
 import {
+  DEFAULT_DRIVE_FOLDER_ID,
   DEFAULT_TAXONOMY,
   MEDIUM_OPTIONS,
   assignCallNumbers,
+  extractDriveFolderId,
+  formatFileSize,
   formatLongDate,
   formatShortDate,
   normalizeTaxonomy,
@@ -16,11 +19,14 @@ import {
   SAMPLE_ARTWORKS,
   createArtworkRecord,
   deleteArtworkRecord,
+  fetchDriveFileBytes,
   getAuthSession,
   isCloudConfigured,
+  listGoogleDriveFolder,
   loadArchive,
   onAuthChange,
   reassignSubjectInStore,
+  resolveAuthFromSession,
   saveLocalArtworksList,
   saveSettingsAndTaxonomy,
   sendMagicLink,
@@ -36,22 +42,35 @@ import {
 const state = {
   loading: true,
   loadError: null,
-  auth: { mode: isCloudConfigured ? 'cloud' : 'local', user: null, isCurator: false, notAllowlisted: false },
-  authTab: 'magic', // 'magic' | 'password'
+  auth: { mode: isCloudConfigured ? 'cloud' : 'local', user: null, isCurator: false, notAllowlisted: false, error: null },
+  authTab: 'password', // 'password' | 'magic'
   authBusy: false,
   authMessage: null,
+  seedingSamples: false,
   profile: { ...DEFAULT_PROFILE },
   taxonomy: normalizeTaxonomy(DEFAULT_TAXONOMY),
   artworks: [],
   view: 'exhibition', // 'exhibition' | 'index' | 'shelves' | 'taxonomy'
+  exhibitionLayout: 'wall', // 'wall' (varying-size thumbnails) | 'editorial' (expanded full details)
   shelvesGroupBy: 'age', // 'age' | 'subject' | 'year'
   filterAge: 'all',
   filterSubject: 'all',
   sortBy: 'date-desc',
   search: '',
   settingsTab: 'profile',
+  depositTab: 'files', // 'files' | 'drive'
   intakeQueue: [],
   publishing: false,
+  driveLoading: false,
+  driveImporting: false,
+  driveImportProgress: '',
+  driveFiles: [],
+  driveSelected: new Set(),
+  driveError: null,
+  driveErrorCode: null,
+  driveScanned: false,
+  driveThumbUrls: new Map(),
+  driveThumbLoading: new Set(),
   lightboxId: null,
   lightboxEditing: false,
   confirmDeleteId: null,
@@ -300,23 +319,157 @@ function renderEmptyState() {
       <div class="empty-state">
         <h2>The archive shelves are ready</h2>
         <p>Upload photos of ${esc(state.profile.childName)}’s drawings, paintings, or collages. Photo metadata is examined locally and each plate publishes live to your gallery.</p>
-        <button id="empty-deposit-btn" class="btn btn-primary" type="button">+ Deposit first artwork</button>
+        <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:0.65rem;">
+          <button id="empty-deposit-btn" class="btn btn-primary" type="button">+ Deposit first artwork</button>
+          <button id="empty-drive-btn" class="btn" type="button">Pull from Google Drive</button>
+          ${
+            isCloudConfigured
+              ? `<button id="seed-cloud-samples-btn" class="btn" type="button" ${state.seedingSamples ? 'disabled' : ''}>${state.seedingSamples ? 'Uploading samples…' : 'Load 6 sample artworks'}</button>`
+              : ''
+          }
+        </div>
       </div>
     `;
   }
   return `
     <div class="empty-state">
       <h2>First exhibition opening soon</h2>
-      <p>${esc(state.profile.childName)}’s archive is set up and waiting for its first published artworks.</p>
+      <p>${esc(state.profile.childName)}’s live archive is connected and waiting for its first published artworks. Sign in as Curator to upload pieces or load sample art.</p>
       <button id="empty-curator-btn" class="btn" type="button">Curator Sign In</button>
+    </div>
+  `;
+}
+
+function buildWallTileSpans(count) {
+  const fullBlock = [
+    'wall-c6 wall-r2',
+    'wall-c3 wall-r1',
+    'wall-c3 wall-r1',
+    'wall-c6 wall-r1',
+    'wall-c7 wall-r1',
+    'wall-c5 wall-r1',
+    'wall-c3 wall-r1',
+    'wall-c3 wall-r1',
+    'wall-c6 wall-r2',
+    'wall-c6 wall-r1',
+  ];
+
+  const tails = {
+    0: [],
+    1: ['wall-c12 wall-r2'],
+    2: ['wall-c7 wall-r2', 'wall-c5 wall-r2'],
+    3: ['wall-c6 wall-r2', 'wall-c6 wall-r1', 'wall-c6 wall-r1'],
+    4: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r1'],
+    5: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c3 wall-r1'],
+    6: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r1', 'wall-c7 wall-r1', 'wall-c5 wall-r1'],
+    7: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r1', 'wall-c5 wall-r1', 'wall-c4 wall-r1', 'wall-c3 wall-r1'],
+    8: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r1', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r2', 'wall-c6 wall-r1'],
+    9: ['wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r1', 'wall-c3 wall-r1', 'wall-c3 wall-r1', 'wall-c6 wall-r2', 'wall-c3 wall-r1', 'wall-c3 wall-r1'],
+  };
+
+  const spans = [];
+  const fullChunks = Math.floor(count / 10);
+  for (let i = 0; i < fullChunks; i += 1) spans.push(...fullBlock);
+  const rem = count % 10;
+  if (rem === 1 && count > 1) {
+    spans.push('wall-c12 wall-r1');
+  } else if (rem === 2 && count > 2) {
+    spans.push('wall-c7 wall-r1', 'wall-c5 wall-r1');
+  } else if (rem === 3 && count > 3) {
+    spans.push('wall-c5 wall-r1', 'wall-c4 wall-r1', 'wall-c3 wall-r1');
+  } else {
+    spans.push(...tails[rem]);
+  }
+  return spans;
+}
+
+function renderExhibitionToolbar(items) {
+  const isWall = state.exhibitionLayout === 'wall';
+  const countLabel = `${items.length} ${items.length === 1 ? 'plate' : 'plates'}`;
+  return `
+    <div class="exhibition-toolbar">
+      <span class="mono" style="font-size:0.74rem;color:var(--ink-muted);">
+        ${
+          isWall
+            ? `${countLabel} · Click any thumbnail to expand details`
+            : `${countLabel} · Expanded details view`
+        }
+      </span>
+      <div class="segmented" role="group" aria-label="Homepage view style">
+        <button id="layout-wall-btn" type="button" data-exhibition-layout="wall" class="${isWall ? 'is-active' : ''}" aria-pressed="${isWall}">
+          <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+            <rect x="1" y="1" width="6" height="7" />
+            <rect x="9" y="1" width="4" height="4" />
+            <rect x="9" y="7" width="4" height="6" />
+            <rect x="1" y="10" width="6" height="3" />
+          </svg>
+          <span>Thumbnails</span>
+        </button>
+        <button id="layout-editorial-btn" type="button" data-exhibition-layout="editorial" class="${!isWall ? 'is-active' : ''}" aria-pressed="${!isWall}">
+          <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+            <rect x="1" y="1.5" width="6.5" height="5" />
+            <line x1="9.5" y1="2.5" x2="13" y2="2.5" />
+            <line x1="9.5" y1="5" x2="12.5" y2="5" />
+            <rect x="6.5" y="8" width="6.5" height="4.5" />
+            <line x1="1" y1="9.2" x2="4.5" y2="9.2" />
+            <line x1="1" y1="11.5" x2="4" y2="11.5" />
+          </svg>
+          <span>Expanded Details</span>
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function renderExhibitionWall(items) {
+  const spans = buildWallTileSpans(items.length);
+  return `
+    ${renderExhibitionToolbar(items)}
+    <div class="wall-mosaic">
+      ${items
+        .map((item, idx) => {
+          const spanClass = spans[idx] || 'wall-c4 wall-r1';
+          const isHero = spanClass.includes('wall-r2');
+          const isWide = spanClass.includes('wall-c6') || spanClass.includes('wall-c7') || spanClass.includes('wall-c12');
+          const imgSrc = isHero ? item.imageSrc : item.thumbSrc || item.imageSrc;
+          const captionMeta = isWide ? `${item.call.code} · ${item.age.short}` : item.age.short;
+
+          return `
+            <figure
+              class="wall-tile ${spanClass}"
+              data-open-lightbox="${esc(item.id)}"
+              tabindex="0"
+              role="button"
+              aria-label="Expand details for ${esc(item.title)} (${esc(item.age.label)})"
+            >
+              <div class="wall-stage">
+                ${item.favorite ? '<span class="wall-star-mark" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
+                <img
+                  src="${esc(imgSrc)}"
+                  alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}"
+                  ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''}
+                  decoding="async"
+                />
+                <span class="wall-expand-pill">Expand ↗</span>
+              </div>
+              <figcaption class="wall-caption">
+                <span class="wall-caption-title">${esc(item.title)}</span>
+                <span class="wall-caption-meta">${esc(captionMeta)}</span>
+              </figcaption>
+            </figure>
+          `;
+        })
+        .join('')}
     </div>
   `;
 }
 
 function renderExhibitionView(items) {
   if (!items.length) return renderEmptyState();
+  if (state.exhibitionLayout === 'wall') return renderExhibitionWall(items);
   const isCurator = state.auth.isCurator;
   return `
+    ${renderExhibitionToolbar(items)}
     <div class="exhibition-stream">
       ${items
         .map((item, idx) => {
@@ -731,13 +884,32 @@ function renderAuthModal() {
     return;
   }
 
+  if (state.auth.error && state.auth.user) {
+    body.innerHTML = `
+      <div class="status-banner" style="border-color:var(--accent);color:var(--accent);">
+        <strong>Database setup check needed:</strong> Signed in as <strong>${esc(state.auth.user.email)}</strong>, but checking <code>public.archive_curators</code> returned: ${esc(state.auth.error)}.
+        Make sure you ran <code>supabase/schema.sql</code> in Supabase SQL Editor.
+      </div>
+      <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+        <button id="auth-recheck-btn" class="btn btn-primary" type="button">Re-check access</button>
+        <button id="auth-signout-noncurator" class="btn" type="button">Sign out</button>
+      </div>
+    `;
+    return;
+  }
+
   if (state.auth.notAllowlisted && state.auth.user) {
+    const emailSql = `insert into public.archive_curators (email) values ('${state.auth.user.email}') on conflict (email) do nothing;`;
     body.innerHTML = `
       <div class="status-banner" style="border-color:var(--accent);">
-        Signed in as <strong>${esc(state.auth.user.email)}</strong>, but this email is not listed in <code>public.archive_curators</code> in Supabase yet.
-        Add it in Supabase SQL Editor, then refresh.
+        You’re signed in as <strong>${esc(state.auth.user.email)}</strong>, so your password worked! One last step: add this exact email to <code>public.archive_curators</code> in Supabase → <strong>SQL Editor</strong>:
+        <pre class="mono" style="margin:0.65rem 0 0;padding:0.55rem;background:var(--bg);border:1px solid var(--rule);font-size:0.72rem;white-space:pre-wrap;word-break:break-all;user-select:all;">${esc(emailSql)}</pre>
       </div>
-      <button id="auth-signout-noncurator" class="btn" type="button">Sign out</button>
+      <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+        <button id="auth-recheck-btn" class="btn btn-primary" type="button">I ran it — Re-check access</button>
+        <button id="auth-copy-sql-btn" class="btn" type="button" data-copy-sql="${esc(emailSql)}">Copy SQL</button>
+        <button id="auth-signout-noncurator" class="btn btn-ghost" type="button">Sign out</button>
+      </div>
     `;
     return;
   }
@@ -748,8 +920,8 @@ function renderAuthModal() {
     </p>
 
     <div class="segmented" style="align-self:flex-start;">
-      <button type="button" data-auth-tab="magic" class="${state.authTab === 'magic' ? 'is-active' : ''}">Magic Link</button>
       <button type="button" data-auth-tab="password" class="${state.authTab === 'password' ? 'is-active' : ''}">Password</button>
+      <button type="button" data-auth-tab="magic" class="${state.authTab === 'magic' ? 'is-active' : ''}">Magic Link</button>
     </div>
 
     ${
@@ -788,12 +960,32 @@ function renderAuthModal() {
 // Intake Drawer (Curator Only)
 // ============================================================================
 
-function openDepositDrawer() {
+function switchDepositTab(tab) {
+  const next = tab === 'drive' ? 'drive' : 'files';
+  state.depositTab = next;
+  document.getElementById('deposit-tab-files').classList.toggle('is-active', next === 'files');
+  document.getElementById('deposit-tab-drive').classList.toggle('is-active', next === 'drive');
+  document.getElementById('deposit-panel-files').hidden = next !== 'files';
+  document.getElementById('deposit-panel-drive').hidden = next !== 'drive';
+  document.getElementById('deposit-files-footer').hidden = next !== 'files';
+
+  if (next === 'files') {
+    renderIntakeQueue();
+  } else {
+    renderDrivePanel();
+    if (!state.driveScanned && !state.driveLoading) {
+      scanDriveFolder();
+    }
+  }
+}
+
+function openDepositDrawer(tab = 'files') {
   if (!state.auth.isCurator) return openAuthModal();
+  const targetTab = tab === 'drive' ? 'drive' : 'files';
   const el = document.getElementById('deposit-overlay');
   el.classList.add('is-open');
   el.setAttribute('aria-hidden', 'false');
-  renderIntakeQueue();
+  switchDepositTab(targetTab);
 }
 
 function closeDepositDrawer() {
@@ -1061,10 +1253,14 @@ async function commitIntakeQueue() {
             width: q.metadata.width,
             height: q.metadata.height,
             fileName: q.metadata.fileName,
+            fileSize: q.metadata.fileSize || null,
             fileSizeLabel: q.metadata.fileSizeLabel,
             colorSpace: q.metadata.colorSpace,
             orientation: q.metadata.orientation,
             gps: q.metadata.gps,
+            ...(q.metadata.driveFileId ? { driveFileId: q.metadata.driveFileId } : {}),
+            ...(q.metadata.driveFolderId ? { driveFolderId: q.metadata.driveFolderId } : {}),
+            ...(q.metadata.source ? { source: q.metadata.source } : {}),
           },
         },
         state.artworks
@@ -1095,6 +1291,493 @@ async function commitIntakeQueue() {
     state.publishing = false;
     renderIntakeQueue();
   }
+}
+
+// ============================================================================
+// Google Drive Shared Folder Sync (Curator Only)
+// ============================================================================
+
+function getConfiguredDriveFolderId() {
+  return extractDriveFolderId(state.taxonomy.driveFolderId) || DEFAULT_DRIVE_FOLDER_ID;
+}
+
+function isDriveFileImported(driveFile) {
+  return state.artworks.some((a) => {
+    const m = a.metadata || {};
+    if (m.driveFileId && m.driveFileId === driveFile.id) return true;
+    if (
+      driveFile.size > 0 &&
+      m.fileName &&
+      m.fileName === driveFile.name &&
+      Number(m.fileSize) === Number(driveFile.size)
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
+function isDriveFileQueued(driveFile) {
+  return state.intakeQueue.some((q) => q.metadata?.driveFileId === driveFile.id);
+}
+
+function parseDriveExifTime(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const m = raw.trim().match(/^(\d{4})[:\-](\d{2})[:\-](\d{2})(?:[ T](\d{2}:\d{2}:\d{2}))?/);
+  if (!m) return null;
+  return { date: `${m[1]}-${m[2]}-${m[3]}`, time: m[4] || '' };
+}
+
+function getDrivePreviewDate(driveFile) {
+  const exif = parseDriveExifTime(driveFile.imageMediaMetadata?.time);
+  if (exif) return { date: exif.date, time: exif.time, label: 'EXIF' };
+  const iso = (driveFile.createdTime || driveFile.modifiedTime || '').slice(0, 10);
+  return { date: iso || '', time: '', label: 'Drive' };
+}
+
+function formatDriveExposure(im) {
+  if (!im) return null;
+  const parts = [];
+  if (typeof im.focalLength === 'number' && im.focalLength > 0) {
+    parts.push(`${im.focalLength.toFixed(1).replace(/\.0$/, '')}mm`);
+  }
+  if (typeof im.aperture === 'number' && im.aperture > 0) {
+    parts.push(`f/${im.aperture.toFixed(1).replace(/\.0$/, '')}`);
+  }
+  if (typeof im.exposureTime === 'number' && im.exposureTime > 0) {
+    parts.push(im.exposureTime >= 1 ? `${im.exposureTime.toFixed(1).replace(/\.0$/, '')}s` : `1/${Math.round(1 / im.exposureTime)}s`);
+  }
+  if (typeof im.isoSpeed === 'number' && im.isoSpeed > 0) {
+    parts.push(`ISO ${Math.round(im.isoSpeed)}`);
+  }
+  return parts.length ? parts.join(' · ') : null;
+}
+
+async function loadDriveThumbnails(files) {
+  const queue = files.filter((f) => f.hasThumbnail && !state.driveThumbUrls.has(f.id) && !state.driveThumbLoading.has(f.id));
+  const batchSize = 4;
+  for (let i = 0; i < queue.length; i += batchSize) {
+    const batch = queue.slice(i, i + batchSize);
+    await Promise.all(
+      batch.map(async (f) => {
+        state.driveThumbLoading.add(f.id);
+        try {
+          const blob = await fetchDriveFileBytes(f.id, 'thumb');
+          const url = URL.createObjectURL(blob);
+          state.driveThumbUrls.set(f.id, url);
+          const box = document.querySelector(`[data-drive-thumb="${CSS.escape(f.id)}"]`);
+          if (box) {
+            box.innerHTML = `<img src="${esc(url)}" alt="" />`;
+          }
+        } catch {
+          // Keep extension fallback cleanly if thumbnail fails
+        } finally {
+          state.driveThumbLoading.delete(f.id);
+        }
+      })
+    );
+  }
+}
+
+async function scanDriveFolder(customInput = null) {
+  if (state.driveLoading || state.driveImporting) return;
+
+  let folderId = getConfiguredDriveFolderId();
+  if (customInput !== null) {
+    const parsed = extractDriveFolderId(customInput);
+    if (!parsed) {
+      showToast('Please paste a valid Google Drive folder URL or folder ID.');
+      return;
+    }
+    folderId = parsed;
+    if (folderId !== state.taxonomy.driveFolderId) {
+      state.taxonomy.driveFolderId = folderId;
+      saveSettingsAndTaxonomy(state.profile, state.taxonomy).catch(() => {});
+    }
+  }
+
+  state.driveLoading = true;
+  state.driveError = null;
+  state.driveErrorCode = null;
+  renderDrivePanel();
+
+  try {
+    const data = await listGoogleDriveFolder(folderId);
+    state.driveFiles = Array.isArray(data.files) ? data.files : [];
+    state.driveScanned = true;
+
+    // Auto-select every new artwork that isn't already archived or queued
+    state.driveSelected = new Set(
+      state.driveFiles
+        .filter((f) => !isDriveFileImported(f) && !isDriveFileQueued(f))
+        .map((f) => f.id)
+    );
+  } catch (err) {
+    state.driveError = err?.message || 'Could not scan Google Drive folder.';
+    state.driveErrorCode = err?.code || 'DRIVE_ERROR';
+    state.driveScanned = true;
+  } finally {
+    state.driveLoading = false;
+    renderDrivePanel();
+  }
+
+  if (!state.driveError && state.driveFiles.length) {
+    loadDriveThumbnails(state.driveFiles.slice(0, 24));
+  }
+}
+
+async function downloadAndExamineDriveFile(driveFile) {
+  const initialMode = Number(driveFile.size) > 4_000_000 ? 'jpeg' : 'media';
+  const blob = await fetchDriveFileBytes(driveFile.id, initialMode);
+  const ab = await blob.arrayBuffer();
+  const modifiedMs = Date.parse(driveFile.modifiedTime || driveFile.createdTime || '') || Date.now();
+  const mime = initialMode === 'jpeg' ? blob.type || 'image/jpeg' : driveFile.mimeType || blob.type || 'image/jpeg';
+  const file = new File([ab], driveFile.name, { type: mime, lastModified: modifiedMs });
+
+  const meta = parseImageBuffer(ab, driveFile.name, modifiedMs, mime);
+  let visuals = await processImageVisuals(file, 2000, 640);
+
+  // If browser cannot render raw HEIC/HEIF pixels directly, pull Drive's high-res JPEG render
+  if (!visuals.previewable && initialMode !== 'jpeg') {
+    try {
+      const jpegBlob = await fetchDriveFileBytes(driveFile.id, 'jpeg');
+      const jpegFile = new File([jpegBlob], `${driveFile.name}.jpg`, { type: jpegBlob.type || 'image/jpeg', lastModified: modifiedMs });
+      const fallbackVisuals = await processImageVisuals(jpegFile, 2000, 640);
+      if (fallbackVisuals.previewable) visuals = fallbackVisuals;
+    } catch {
+      // Keep original result if fallback fails
+    }
+  }
+
+  // Merge Google Drive's server-parsed EXIF metadata (especially valuable for HEIC photos)
+  const im = driveFile.imageMediaMetadata || {};
+  const driveExif = parseDriveExifTime(im.time);
+  if (driveExif && meta.dateConfidence !== 'high') {
+    meta.date = driveExif.date;
+    meta.time = driveExif.time;
+    meta.dateSource = 'EXIF';
+    meta.dateSourceLabel = 'Google Drive EXIF';
+    meta.dateConfidence = 'high';
+    meta.dateCandidates = [
+      { label: 'Google Drive EXIF', code: 'EXIF', confidence: 'high', date: driveExif.date, time: driveExif.time, raw: im.time },
+      ...(meta.dateCandidates || []),
+    ];
+  }
+
+  if (!meta.camera && (im.cameraMake || im.cameraModel)) {
+    const make = (im.cameraMake || '').trim();
+    const model = (im.cameraModel || '').trim();
+    meta.camera = model ? (make && !model.toLowerCase().startsWith(make.toLowerCase()) ? `${make} ${model}` : model) : make;
+  }
+  if (!meta.lens && im.lens) meta.lens = im.lens;
+  if (!meta.exposure) meta.exposure = formatDriveExposure(im);
+
+  const fileSize = Number(driveFile.size) || ab.byteLength;
+  const defaultSubj = state.taxonomy.subjects[0]?.id || 'general';
+
+  return {
+    queueId: uid('drv'),
+    title: suggestTitle(driveFile.name, meta.date, meta.embeddedTitle),
+    date: meta.date,
+    time: meta.time,
+    subject: defaultSubj,
+    medium: 'Tempera & Acrylic',
+    paper: '',
+    story: driveFile.description || meta.embeddedDescription || '',
+    tagsText: '',
+    imageSrc: visuals.dataUrl,
+    thumbDataUrl: visuals.thumbDataUrl,
+    fullBlob: visuals.fullBlob || blob,
+    thumbBlob: visuals.thumbBlob,
+    previewable: visuals.previewable,
+    palette: visuals.palette,
+    showRaw: false,
+    metadata: {
+      ...meta,
+      width: visuals.naturalWidth || meta.width || im.width || null,
+      height: visuals.naturalHeight || meta.height || im.height || null,
+      fileName: driveFile.name,
+      fileSize,
+      fileSizeLabel: formatFileSize(fileSize),
+      driveFileId: driveFile.id,
+      driveFolderId: getConfiguredDriveFolderId(),
+      source: 'Google Drive',
+    },
+  };
+}
+
+async function importSelectedDriveFiles(mode = 'review') {
+  if (state.driveImporting || state.driveLoading) return;
+  const targets = state.driveFiles.filter((f) => state.driveSelected.has(f.id));
+  if (!targets.length) {
+    showToast('Select at least one image from Google Drive first.');
+    return;
+  }
+
+  state.driveImporting = true;
+  let succeeded = 0;
+  let failed = 0;
+  let lastError = '';
+
+  try {
+    for (let i = 0; i < targets.length; i += 1) {
+      const f = targets[i];
+      state.driveImportProgress =
+        mode === 'publish'
+          ? `Downloading, examining & publishing ${i + 1} of ${targets.length}: ${f.name}…`
+          : `Downloading & examining metadata ${i + 1} of ${targets.length}: ${f.name}…`;
+      renderDrivePanel();
+
+      try {
+        const draft = await downloadAndExamineDriveFile(f);
+        if (mode === 'publish') {
+          const created = await createArtworkRecord(
+            {
+              title: draft.title.trim() || 'Untitled Study',
+              date: draft.date || new Date().toISOString().slice(0, 10),
+              time: draft.time || '',
+              subject: draft.subject || 'general',
+              medium: draft.medium.trim(),
+              paper: draft.paper.trim(),
+              story: draft.story.trim(),
+              tags: [],
+              favorite: false,
+              imageSrc: draft.imageSrc,
+              thumbDataUrl: draft.thumbDataUrl,
+              fullBlob: draft.fullBlob,
+              thumbBlob: draft.thumbBlob,
+              palette: draft.palette,
+              metadata: {
+                container: draft.metadata.container,
+                dateSource: draft.metadata.dateSource,
+                dateSourceLabel: draft.metadata.dateSourceLabel,
+                dateConfidence: draft.metadata.dateConfidence,
+                camera: draft.metadata.camera,
+                lens: draft.metadata.lens,
+                exposure: draft.metadata.exposure,
+                width: draft.metadata.width,
+                height: draft.metadata.height,
+                fileName: draft.metadata.fileName,
+                fileSize: draft.metadata.fileSize,
+                fileSizeLabel: draft.metadata.fileSizeLabel,
+                colorSpace: draft.metadata.colorSpace,
+                orientation: draft.metadata.orientation,
+                gps: draft.metadata.gps,
+                driveFileId: draft.metadata.driveFileId,
+                driveFolderId: draft.metadata.driveFolderId,
+                source: 'Google Drive',
+              },
+            },
+            state.artworks
+          );
+          state.artworks.unshift(created);
+        } else {
+          state.intakeQueue.push(draft);
+        }
+        state.driveSelected.delete(f.id);
+        succeeded += 1;
+      } catch (err) {
+        failed += 1;
+        lastError = err?.message || 'Import error';
+      }
+    }
+  } finally {
+    state.driveImporting = false;
+    state.driveImportProgress = '';
+  }
+
+  if (mode === 'publish') {
+    if (succeeded > 0) {
+      state.filterAge = 'all';
+      state.filterSubject = 'all';
+      state.search = '';
+      document.getElementById('search-input').value = '';
+      renderApp();
+    }
+    renderDrivePanel();
+    if (failed === 0) {
+      showToast(`Published ${succeeded} ${succeeded === 1 ? 'artwork' : 'artworks'} from Google Drive.`);
+    } else {
+      showToast(`Published ${succeeded}; ${failed} failed (${lastError}).`);
+    }
+  } else {
+    if (succeeded > 0) {
+      switchDepositTab('files');
+      showToast(
+        failed === 0
+          ? `Loaded ${succeeded} ${succeeded === 1 ? 'photo' : 'photos'} from Drive — review details and click Publish.`
+          : `Loaded ${succeeded} from Drive (${failed} failed: ${lastError}).`
+      );
+    } else {
+      renderDrivePanel();
+      showToast(`Could not load selected Drive photos: ${lastError}`);
+    }
+  }
+}
+
+function renderDrivePanel() {
+  const mount = document.getElementById('drive-sync-mount');
+  if (!mount) return;
+
+  const folderId = getConfiguredDriveFolderId();
+  const folderUrl = `https://drive.google.com/drive/folders/${folderId}`;
+  const busy = state.driveLoading || state.driveImporting;
+
+  const folderBarHtml = `
+    <form id="drive-folder-form" class="drive-folder-bar">
+      <div class="field" style="gap:0.35rem;">
+        <label for="drive-folder-input">Shared Google Drive Folder</label>
+        <div class="drive-folder-input-row">
+          <input
+            id="drive-folder-input"
+            class="input mono"
+            type="text"
+            value="${esc(folderUrl)}"
+            placeholder="Paste Google Drive folder URL or ID"
+            ${busy ? 'disabled' : ''}
+          />
+          <button id="drive-scan-btn" class="btn btn-sm" type="submit" ${busy ? 'disabled' : ''}>
+            ${state.driveLoading ? 'Scanning…' : state.driveScanned ? 'Refresh' : 'Scan Folder'}
+          </button>
+        </div>
+      </div>
+      <div class="drive-folder-meta">
+        <span>Folder ID: ${esc(folderId)}</span>
+        <a class="editorial-link" href="${esc(folderUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:0.7rem;">
+          Open in Google Drive ↗
+        </a>
+      </div>
+    </form>
+  `;
+
+  if (state.driveImporting) {
+    mount.innerHTML = `
+      ${folderBarHtml}
+      <div class="status-banner" style="border-color:var(--accent);">
+        <strong>Pulling from Google Drive…</strong><br />
+        <span class="mono" style="font-size:0.74rem;">${esc(state.driveImportProgress)}</span>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.driveLoading) {
+    mount.innerHTML = `
+      ${folderBarHtml}
+      <div class="status-banner">
+        <strong>Scanning Google Drive folder…</strong> Checking for new photos of ${esc(state.profile.childName)}’s artwork.
+      </div>
+    `;
+    return;
+  }
+
+  if (state.driveError) {
+    const needsSetup = state.driveErrorCode === 'MISSING_DRIVE_KEY' || state.driveErrorCode === 'API_UNAVAILABLE';
+    mount.innerHTML = `
+      ${folderBarHtml}
+      <div class="drive-setup-card">
+        <h3>${needsSetup ? 'One-time Google Drive connection' : 'Could not read Google Drive folder'}</h3>
+        <p style="margin:0;color:var(--accent);font-size:0.8rem;">${esc(state.driveError)}</p>
+        ${
+          needsSetup
+            ? `<ol>
+                <li>In Google Drive, right-click your shared folder → <strong>Share</strong> → set General access to <strong>Anyone with the link → Viewer</strong> (keep yourself &amp; family as Editors to upload photos).</li>
+                <li>Open <a class="editorial-link" href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> (free, no billing required), enable <strong>Google Drive API</strong>, then go to <strong>Credentials → + Create Credentials → API key</strong>.</li>
+                <li>In Vercel → your project → <strong>Settings → Environment Variables</strong>, add <code>GOOGLE_DRIVE_API_KEY</code> with that key and redeploy.</li>
+              </ol>`
+            : `<p style="margin:0;">Double-check that the folder is shared as <strong>Anyone with the link → Viewer</strong> and that <code>GOOGLE_DRIVE_API_KEY</code> has the Google Drive API enabled.</p>`
+        }
+        <div>
+          <button id="drive-retry-btn" class="btn btn-sm btn-primary" type="button">Try scanning again</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.driveScanned && !state.driveFiles.length) {
+    mount.innerHTML = `
+      ${folderBarHtml}
+      <div class="status-banner">
+        <strong>No images found in this folder yet.</strong><br />
+        Upload photos of ${esc(state.profile.childName)}’s artwork into the Google Drive folder (from your phone or computer), then tap <strong>Refresh</strong> here to pull them in.
+      </div>
+    `;
+    return;
+  }
+
+  const newFiles = state.driveFiles.filter((f) => !isDriveFileImported(f) && !isDriveFileQueued(f));
+  const importedCount = state.driveFiles.filter((f) => isDriveFileImported(f)).length;
+  const selectedCount = state.driveFiles.filter((f) => state.driveSelected.has(f.id)).length;
+
+  const rowsHtml = state.driveFiles
+    .map((f) => {
+      const imported = isDriveFileImported(f);
+      const queued = !imported && isDriveFileQueued(f);
+      const selected = state.driveSelected.has(f.id);
+      const thumbUrl = state.driveThumbUrls.get(f.id);
+      const ext = (f.name.split('.').pop() || 'IMG').slice(0, 4).toUpperCase();
+      const d = getDrivePreviewDate(f);
+      const im = f.imageMediaMetadata || {};
+      const dims = im.width && im.height ? `${im.width}×${im.height}` : '';
+      const subParts = [
+        d.date ? `${d.label} ${d.date}` : '',
+        dims,
+        f.size ? formatFileSize(f.size) : '',
+        im.cameraModel || '',
+      ].filter(Boolean);
+
+      const badgeHtml = imported
+        ? `<span class="source-badge is-high drive-row-badge">In Archive ✓</span>`
+        : queued
+        ? `<span class="source-badge is-medium drive-row-badge">In Queue</span>`
+        : `<span class="source-badge drive-row-badge" style="border-color:var(--accent);color:var(--accent);">New</span>`;
+
+      return `
+        <label class="drive-row ${imported ? 'is-imported' : ''} ${selected ? 'is-selected' : ''}" data-drive-row="${esc(f.id)}">
+          <input type="checkbox" data-drive-check="${esc(f.id)}" ${selected ? 'checked' : ''} />
+          <div class="drive-thumb-box" data-drive-thumb="${esc(f.id)}">
+            ${thumbUrl ? `<img src="${esc(thumbUrl)}" alt="" />` : esc(ext)}
+          </div>
+          <div class="drive-row-info">
+            <span class="drive-row-name">${esc(f.name)}</span>
+            <span class="drive-row-sub">${esc(subParts.join(' · ') || 'Image file')}</span>
+          </div>
+          ${badgeHtml}
+        </label>
+      `;
+    })
+    .join('');
+
+  mount.innerHTML = `
+    ${folderBarHtml}
+
+    <div class="drive-summary-bar">
+      <span>${state.driveFiles.length} ${state.driveFiles.length === 1 ? 'image' : 'images'} in folder · <strong>${newFiles.length} new</strong> · ${importedCount} already archived</span>
+      <div style="display:flex;gap:0.65rem;">
+        <button id="drive-select-new-btn" class="editorial-link" type="button" style="font-size:0.72rem;" ${newFiles.length === 0 ? 'disabled' : ''}>Select all new (${newFiles.length})</button>
+        <button id="drive-clear-sel-btn" class="editorial-link" type="button" style="font-size:0.72rem;color:var(--ink-muted);" ${selectedCount === 0 ? 'disabled' : ''}>Clear</button>
+      </div>
+    </div>
+
+    <div class="drive-list">
+      ${rowsHtml}
+    </div>
+
+    <div class="drive-actions-bar">
+      <span class="mono" style="font-size:0.72rem;color:var(--ink-muted);">
+        ${selectedCount} selected · reads EXIF dates, age &amp; pigments automatically
+      </span>
+      <div style="display:flex;flex-wrap:wrap;gap:0.5rem;">
+        <button id="drive-load-examiner-btn" class="btn btn-sm" type="button" ${selectedCount === 0 ? 'disabled' : ''}>
+          Review in Examiner (${selectedCount})
+        </button>
+        <button id="drive-quick-publish-btn" class="btn btn-sm btn-primary" type="button" ${selectedCount === 0 ? 'disabled' : ''}>
+          Quick Publish (${selectedCount})
+        </button>
+      </div>
+    </div>
+  `;
 }
 
 // ============================================================================
@@ -1252,7 +1935,7 @@ function renderLightbox() {
       <dl class="meta-colophon" style="margin:0;">
         <div class="meta-row">
           <dt class="meta-label">Source</dt>
-          <dd class="meta-value">${renderSourceBadge(meta)} <span style="font-size:0.76rem;color:var(--ink-secondary);">${esc(meta.dateSourceLabel || 'Manual')}</span></dd>
+          <dd class="meta-value">${renderSourceBadge(meta)} <span style="font-size:0.76rem;color:var(--ink-secondary);">${esc(meta.dateSourceLabel || 'Manual')}${meta.source ? ` · ${esc(meta.source)}` : ''}</span></dd>
         </div>
         ${item.medium ? `<div class="meta-row"><dt class="meta-label">Medium</dt><dd class="meta-value">${esc(item.medium)}</dd></div>` : ''}
         ${item.paper ? `<div class="meta-row"><dt class="meta-label">Paper</dt><dd class="meta-value">${esc(item.paper)}</dd></div>` : ''}
@@ -1413,6 +2096,7 @@ function openSettingsDrawer(tab = 'profile') {
   document.getElementById('setting-child-name').value = state.profile.childName;
   document.getElementById('setting-birthdate').value = state.profile.birthdate;
   document.getElementById('setting-subtitle').value = state.profile.subtitle;
+  document.getElementById('setting-drive-folder').value = `https://drive.google.com/drive/folders/${getConfiguredDriveFolderId()}`;
 
   const sampleSection = document.getElementById('sample-controls-section');
   sampleSection.hidden = isCloudConfigured;
@@ -1568,13 +2252,51 @@ async function importArchiveJSON(file) {
 // Events & Initialization
 // ============================================================================
 
-async function refreshAuthAndUI() {
-  state.auth = await getAuthSession();
-  if (state.auth.notAllowlisted) {
-    showToast('Signed in, but your email is not in archive_curators yet.');
-  }
+async function refreshAuthAndUI(sessionOverride = undefined) {
+  state.auth = sessionOverride !== undefined
+    ? await resolveAuthFromSession(sessionOverride)
+    : await getAuthSession();
   renderApp();
   if (state.lightboxId) renderLightbox();
+  if (document.getElementById('auth-overlay').classList.contains('is-open')) {
+    renderAuthModal();
+  }
+}
+
+async function seedCloudSamples() {
+  if (!isCloudConfigured || !state.auth.isCurator || state.seedingSamples) return;
+  state.seedingSamples = true;
+  renderApp();
+  let uploaded = 0;
+  try {
+    for (const s of SAMPLE_ARTWORKS) {
+      const created = await createArtworkRecord(
+        {
+          title: s.title,
+          date: s.date,
+          time: s.time,
+          subject: s.subject,
+          medium: s.medium,
+          paper: s.paper,
+          story: s.story,
+          tags: s.tags,
+          favorite: s.favorite,
+          imageSrc: s.imageSrc,
+          palette: s.palette,
+          metadata: s.metadata,
+        },
+        state.artworks
+      );
+      state.artworks.unshift(created);
+      uploaded += 1;
+    }
+    showToast(`Uploaded ${uploaded} sample artworks to your live cloud gallery.`);
+  } catch (err) {
+    showToast(`Sample upload failed: ${err?.message || 'Check Storage RLS policies.'}`);
+  } finally {
+    state.seedingSamples = false;
+    renderApp();
+  }
 }
 
 async function loadData() {
@@ -1640,7 +2362,11 @@ function bindEvents() {
     closeDepositDrawer();
     closeSettingsDrawer();
     state.lightboxEditing = false;
-    await refreshAuthAndUI();
+    state.driveScanned = false;
+    state.driveFiles = [];
+    state.driveSelected.clear();
+    state.driveError = null;
+    await refreshAuthAndUI(null);
     showToast('Signed out of Curator Mode.');
   };
   document.getElementById('sign-out-btn').addEventListener('click', handleSignOut);
@@ -1670,6 +2396,20 @@ function bindEvents() {
       showToast('Entered Local Curator Mode.');
       return;
     }
+    const copySql = e.target.closest('#auth-copy-sql-btn');
+    if (copySql) {
+      return copyText(copySql.dataset.copySql, 'Copied SQL — paste & run in Supabase SQL Editor.');
+    }
+    if (e.target.closest('#auth-recheck-btn')) {
+      await refreshAuthAndUI();
+      if (state.auth.isCurator) {
+        closeAuthModal();
+        showToast('Curator access verified — welcome!');
+      } else {
+        showToast('Still not listed in archive_curators yet.');
+      }
+      return;
+    }
     if (e.target.closest('#auth-signout-noncurator')) {
       await handleSignOut();
       closeAuthModal();
@@ -1691,15 +2431,17 @@ function bindEvents() {
         if (error) throw error;
         state.authMessage = { error: false, text: `Magic sign-in link sent to ${email}. Check your inbox and tap the link.` };
       } else {
-        const { error } = await signInWithPassword(email, password);
+        const { data, error } = await signInWithPassword(email, password);
         if (error) throw error;
-        closeAuthModal();
-        await refreshAuthAndUI();
-        showToast('Signed in to Curator Mode.');
-        return;
+        await refreshAuthAndUI(data?.session);
+        if (state.auth.isCurator) {
+          closeAuthModal();
+          showToast('Signed in to Curator Mode.');
+          return;
+        }
       }
     } catch (err) {
-      state.authMessage = { error: true, text: err?.message || 'Sign-in failed. Check your credentials.' };
+      state.authMessage = { error: true, text: err?.message || 'Sign-in failed. Check your email and password.' };
     } finally {
       state.authBusy = false;
       renderAuthModal();
@@ -1754,6 +2496,13 @@ function bindEvents() {
     const lbTrigger = e.target.closest('[data-open-lightbox]');
     if (lbTrigger) return openLightbox(lbTrigger.dataset.openLightbox, false);
 
+    const layoutBtn = e.target.closest('[data-exhibition-layout]');
+    if (layoutBtn) {
+      state.exhibitionLayout = layoutBtn.dataset.exhibitionLayout === 'editorial' ? 'editorial' : 'wall';
+      renderApp();
+      return;
+    }
+
     const shelfGroupBtn = e.target.closest('[data-shelf-group]');
     if (shelfGroupBtn) { state.shelvesGroupBy = shelfGroupBtn.dataset.shelfGroup; renderApp(); return; }
 
@@ -1790,7 +2539,9 @@ function bindEvents() {
       return;
     }
 
-    if (e.target.closest('#empty-deposit-btn')) openDepositDrawer();
+    if (e.target.closest('#empty-deposit-btn')) return openDepositDrawer('files');
+    if (e.target.closest('#empty-drive-btn')) return openDepositDrawer('drive');
+    if (e.target.closest('#seed-cloud-samples-btn')) seedCloudSamples();
   });
 
   appView.addEventListener('keydown', (e) => {
@@ -1825,12 +2576,51 @@ function bindEvents() {
     if (row && !row.contains(e.relatedTarget)) previewCard.classList.remove('is-visible');
   });
 
-  // Deposit drawer
-  document.getElementById('open-deposit-btn').addEventListener('click', openDepositDrawer);
-  document.getElementById('masthead-upload-btn').addEventListener('click', openDepositDrawer);
+  // Deposit drawer & Google Drive Sync
+  document.getElementById('open-deposit-btn').addEventListener('click', () => openDepositDrawer('files'));
+  document.getElementById('masthead-upload-btn').addEventListener('click', () => openDepositDrawer('files'));
+  document.getElementById('masthead-drive-btn').addEventListener('click', () => openDepositDrawer('drive'));
   document.getElementById('close-deposit-btn').addEventListener('click', closeDepositDrawer);
   document.getElementById('deposit-overlay').addEventListener('click', (e) => {
     if (e.target.id === 'deposit-overlay') closeDepositDrawer();
+  });
+  document.querySelectorAll('[data-deposit-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchDepositTab(btn.dataset.depositTab));
+  });
+
+  const driveMount = document.getElementById('drive-sync-mount');
+  driveMount.addEventListener('submit', (e) => {
+    if (e.target.id !== 'drive-folder-form') return;
+    e.preventDefault();
+    const inputVal = document.getElementById('drive-folder-input')?.value || '';
+    scanDriveFolder(inputVal);
+  });
+  driveMount.addEventListener('change', (e) => {
+    const check = e.target.closest('[data-drive-check]');
+    if (!check) return;
+    const id = check.dataset.driveCheck;
+    if (check.checked) state.driveSelected.add(id);
+    else state.driveSelected.delete(id);
+    renderDrivePanel();
+  });
+  driveMount.addEventListener('click', (e) => {
+    if (e.target.closest('#drive-retry-btn')) return scanDriveFolder();
+    if (e.target.closest('#drive-select-new-btn')) {
+      state.driveSelected = new Set(
+        state.driveFiles
+          .filter((f) => !isDriveFileImported(f) && !isDriveFileQueued(f))
+          .map((f) => f.id)
+      );
+      renderDrivePanel();
+      return;
+    }
+    if (e.target.closest('#drive-clear-sel-btn')) {
+      state.driveSelected.clear();
+      renderDrivePanel();
+      return;
+    }
+    if (e.target.closest('#drive-load-examiner-btn')) return importSelectedDriveFiles('review');
+    if (e.target.closest('#drive-quick-publish-btn')) return importSelectedDriveFiles('publish');
   });
 
   const dropzone = document.getElementById('dropzone');
@@ -1924,6 +2714,23 @@ function bindEvents() {
     state.profile.childName = document.getElementById('setting-child-name').value.trim() || 'Archive';
     state.profile.birthdate = document.getElementById('setting-birthdate').value;
     state.profile.subtitle = document.getElementById('setting-subtitle').value.trim();
+
+    const rawDriveInput = document.getElementById('setting-drive-folder').value.trim();
+    if (rawDriveInput) {
+      const parsedId = extractDriveFolderId(rawDriveInput);
+      if (!parsedId) {
+        return showToast('Google Drive folder link or ID looks invalid.');
+      }
+      if (parsedId !== state.taxonomy.driveFolderId) {
+        state.taxonomy.driveFolderId = parsedId;
+        state.driveScanned = false;
+        state.driveFiles = [];
+        state.driveSelected.clear();
+      }
+    } else {
+      state.taxonomy.driveFolderId = DEFAULT_DRIVE_FOLDER_ID;
+    }
+
     try {
       await saveSettingsAndTaxonomy(state.profile, state.taxonomy);
       renderApp();
@@ -2011,7 +2818,8 @@ function bindEvents() {
         return;
       }
       if (e.target.closest('#reset-taxonomy-btn')) {
-        state.taxonomy = normalizeTaxonomy(DEFAULT_TAXONOMY);
+        const keepDriveFolderId = getConfiguredDriveFolderId();
+        state.taxonomy = normalizeTaxonomy({ ...DEFAULT_TAXONOMY, driveFolderId: keepDriveFolderId });
         await saveSettingsAndTaxonomy(state.profile, state.taxonomy);
         renderApp();
         renderTaxonomyEditor();
@@ -2166,12 +2974,18 @@ function bindEvents() {
 }
 
 async function init() {
+  const layoutParam = new URLSearchParams(window.location.search).get('layout');
+  if (layoutParam === 'editorial' || layoutParam === 'details') {
+    state.exhibitionLayout = 'editorial';
+  }
   bindEvents();
-  onAuthChange(() => refreshAuthAndUI());
   state.auth = await getAuthSession();
   await loadData();
+  onAuthChange((_event, session) => refreshAuthAndUI(session));
 
-  if (new URLSearchParams(window.location.search).get('curator') === '1' && !state.auth.isCurator) {
+  if (state.auth.notAllowlisted || state.auth.error) {
+    openAuthModal();
+  } else if (new URLSearchParams(window.location.search).get('curator') === '1' && !state.auth.isCurator) {
     openAuthModal();
   }
 }
