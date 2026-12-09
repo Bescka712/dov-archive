@@ -5352,6 +5352,24 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
   cursor: default;
 }
 
+.backdrop-flatness-group,
+.backdrop-flatness-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.42rem;
+}
+
+.backdrop-flatness-row {
+  justify-content: space-between;
+}
+
+.backdrop-flatness-label {
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+
 .backdrop-preview-confirm {
   display: flex;
   flex-wrap: wrap;
@@ -5371,6 +5389,13 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
   font-size: 0.7rem;
   line-height: 1.35;
   color: var(--ink-secondary);
+}
+
+.backdrop-note-chip.is-info {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.09);
+  color: var(--ink);
+  font-weight: 500;
 }
 
 .turntable-hint-pill.is-backdrop-preview {

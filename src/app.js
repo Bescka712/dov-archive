@@ -51,8 +51,10 @@ import {
 import {
   STUDIO_BACKDROPS,
   STUDIO_BACKDROP_MODES,
+  STUDIO_PAPER_FLATNESS,
   STUDIO_PRESETS,
   compositeArtworkOnBackdrop,
+  getPaperFlatnessConfig,
   getStudioBackdropConfig,
   getStudioImageStyle,
   hasCustomStudioSettings,
@@ -64,7 +66,7 @@ import {
 const BACKDROP_PREFS_STORAGE_KEY = 'dov_studio_backdrop_prefs_v1';
 
 function loadBackdropPrefs() {
-  const fallback = { autoApply: true, backdrop: 'gallery', mode: 'ai-cutout' };
+  const fallback = { autoApply: true, backdrop: 'gallery', mode: 'ai-cutout', paperFlatness: 'natural' };
   try {
     const raw = JSON.parse(localStorage.getItem(BACKDROP_PREFS_STORAGE_KEY) || 'null');
     if (!raw || typeof raw !== 'object') return fallback;
@@ -72,6 +74,7 @@ function loadBackdropPrefs() {
       autoApply: typeof raw.autoApply === 'boolean' ? raw.autoApply : true,
       backdrop: STUDIO_BACKDROPS.some((b) => b.id === raw.backdrop) ? raw.backdrop : 'gallery',
       mode: raw.mode === 'museum-mat' ? 'museum-mat' : 'ai-cutout',
+      paperFlatness: STUDIO_PAPER_FLATNESS.some((f) => f.id === raw.paperFlatness) ? raw.paperFlatness : 'natural',
     };
   } catch {
     return fallback;
@@ -186,6 +189,7 @@ const state = {
   lightboxAnglesBusy: false,
   lightboxBakeBusy: false,
   lightboxBackdropChoice: loadBackdropPrefs().backdrop,
+  lightboxPaperFlatness: loadBackdropPrefs().paperFlatness,
   lightboxBackdropBusy: false,
   lightboxBackdropStatus: '',
   lightboxBackdropDraft: null, // { mode, backdrop, processed }
@@ -2003,6 +2007,7 @@ function renderDepositBackdropBar() {
   if (!mount) return;
   const prefs = state.backdropPrefs;
   const activeCfg = getStudioBackdropConfig(prefs.backdrop);
+  const activeFlatness = getPaperFlatnessConfig(prefs.paperFlatness);
   const anyBusy = state.intakeQueue.some((q) => q.studioBusy);
   const queuedNeedsApply = state.intakeQueue.some(
     (q) =>
@@ -2010,7 +2015,8 @@ function renderDepositBackdropBar() {
       (!q.studio?.backdropMode ||
         q.studio.backdropMode === 'original' ||
         q.studio.backdrop !== prefs.backdrop ||
-        q.studio.backdropMode !== prefs.mode)
+        q.studio.backdropMode !== prefs.mode ||
+        (q.studio.paperFlatness || 'natural') !== activeFlatness.id)
   );
 
   mount.innerHTML = `
@@ -2018,7 +2024,7 @@ function renderDepositBackdropBar() {
       <div class="deposit-backdrop-head">
         <div class="deposit-backdrop-title-group">
           <span class="mono edit-acquisition-label">UNIFORM STUDIO BACKDROP</span>
-          <span class="deposit-backdrop-sub">Centers every upload on a consistent museum backdrop with soft gallery shadow</span>
+          <span class="deposit-backdrop-sub">Preserves natural paper texture, evens uneven shadows &amp; mounts every upload on one museum backdrop</span>
         </div>
         <button
           type="button"
@@ -2065,6 +2071,24 @@ function renderDepositBackdropBar() {
           `
           ).join('')}
         </div>
+        <div class="backdrop-flatness-group" role="radiogroup" aria-label="Paper lighting flatness and texture">
+          <span class="mono backdrop-flatness-label">PAPER LIGHT</span>
+          <div class="backdrop-mode-toggle">
+            ${STUDIO_PAPER_FLATNESS.map(
+              (f) => `
+              <button
+                type="button"
+                class="backdrop-mode-pill ${activeFlatness.id === f.id ? 'is-active' : ''}"
+                data-deposit-paper-flatness="${esc(f.id)}"
+                role="radio"
+                aria-checked="${activeFlatness.id === f.id ? 'true' : 'false'}"
+                title="${esc(f.desc)}"
+                ${anyBusy ? 'disabled' : ''}
+              >${esc(f.shortLabel)}</button>
+            `
+            ).join('')}
+          </div>
+        </div>
         ${
           queuedNeedsApply
             ? `<button type="button" class="studio-action-pill is-highlight" data-deposit-apply-all-backdrop ${anyBusy ? 'disabled' : ''}>
@@ -2077,9 +2101,10 @@ function renderDepositBackdropBar() {
   `;
 }
 
-async function applyStudioBackdropToAllQueued({ mode, backdrop, forceAll = false } = {}) {
+async function applyStudioBackdropToAllQueued({ mode, backdrop, paperFlatness, forceAll = false } = {}) {
   const targetMode = mode || state.backdropPrefs.mode;
   const targetBackdrop = backdrop || state.backdropPrefs.backdrop;
+  const targetFlatness = paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
   for (const item of state.intakeQueue) {
     if (!item.previewable) continue;
     const curMode = item.studio?.backdropMode || 'original';
@@ -2088,6 +2113,7 @@ async function applyStudioBackdropToAllQueued({ mode, backdrop, forceAll = false
       ...(item.studio || { preset: 'museum', autoPolished: true, rotate90: 0, trim: 0 }),
       backdropMode: forceAll ? targetMode : curMode,
       backdrop: targetBackdrop,
+      paperFlatness: targetFlatness,
       autoPolished: true,
     };
     await rebuildIntakeVisuals(item);
@@ -2103,13 +2129,16 @@ async function rebuildIntakeVisuals(item) {
     trim: 0,
     backdropMode: 'original',
     backdrop: state.backdropPrefs.backdrop,
+    paperFlatness: state.backdropPrefs.paperFlatness || 'natural',
   };
   const mode = s.backdropMode || 'original';
   const backdropId = s.backdrop || state.backdropPrefs.backdrop || 'gallery';
+  const paperFlatness = s.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
   const backdropCfg = getStudioBackdropConfig(backdropId);
 
   item.studioBusy = true;
   item.backdropError = null;
+  item.backdropNote = '';
   item.backdropStatus =
     mode === 'ai-cutout' && !item.cutoutBlob
       ? `Isolating artwork & setting ${backdropCfg.label} backdrop…`
@@ -2151,7 +2180,9 @@ async function rebuildIntakeVisuals(item) {
       try {
         out = await compositeArtworkOnBackdrop(cutoutSource, {
           mode: effectiveMode,
+          originalSource: rawSrc,
           backdrop: backdropId,
+          paperFlatness,
           autoBalance: s.autoPolished !== false,
           rotate90: s.rotate90 || 0,
           trim: s.trim || 0,
@@ -2163,7 +2194,9 @@ async function rebuildIntakeVisuals(item) {
           item.backdropError = compErr.message;
           out = await compositeArtworkOnBackdrop(rawSrc, {
             mode: 'museum-mat',
+            originalSource: rawSrc,
             backdrop: backdropId,
+            paperFlatness,
             autoBalance: s.autoPolished !== false,
             rotate90: s.rotate90 || 0,
             trim: s.trim || 0,
@@ -2174,6 +2207,10 @@ async function rebuildIntakeVisuals(item) {
         }
       }
 
+      if (out.paperProtected && out.protectionNote) {
+        item.backdropNote = out.protectionNote;
+      }
+      s.paperFlatness = out.paperFlatness || paperFlatness;
       item.imageSrc = out.dataUrl;
       item.thumbDataUrl = out.thumbDataUrl;
       item.fullBlob = out.fullBlob;
@@ -2396,10 +2433,12 @@ async function handleIncomingFiles(fileList) {
         trim: 0,
         backdropMode: prefs.autoApply ? prefs.mode : 'original',
         backdrop: prefs.backdrop,
+        paperFlatness: prefs.paperFlatness || 'natural',
       },
       studioBusy: false,
       backdropStatus: '',
       backdropError: null,
+      backdropNote: '',
       angles: [],
       showRaw: false,
       metadata: {
@@ -2541,16 +2580,16 @@ function renderIntakeQueue() {
                     data-q-backdrop-mode="${esc(item.queueId)}"
                     data-mode="ai-cutout"
                     ${item.studioBusy ? 'disabled' : ''}
-                    title="Isolate artwork from table/wall & center on uniform museum backdrop"
-                  >✦ AI Backdrop</button>
+                    title="Removes tables & walls cleanly — automatically protects textured paper drawings from clipping"
+                  >✦ Smart Cutout</button>
                   <button
                     type="button"
                     class="studio-action-pill ${bMode === 'museum-mat' ? 'is-highlight' : ''}"
                     data-q-backdrop-mode="${esc(item.queueId)}"
                     data-mode="museum-mat"
                     ${item.studioBusy ? 'disabled' : ''}
-                    title="Keep full-bleed painting intact & mount evenly on uniform backdrop"
-                  >▢ Uniform Mat</button>
+                    title="Keeps full textured paper sheet 100% intact, evens lighting & mounts on uniform backdrop"
+                  >▢ Paper &amp; Mat</button>
                   <button
                     type="button"
                     class="studio-action-pill ${bMode === 'original' ? 'is-active' : ''}"
@@ -2572,6 +2611,8 @@ function renderIntakeQueue() {
               ${
                 item.backdropError && !item.studioBusy
                   ? `<div class="backdrop-note-chip">${esc(item.backdropError)}</div>`
+                  : item.backdropNote && !item.studioBusy
+                  ? `<div class="backdrop-note-chip is-info">✓ ${esc(item.backdropNote)}</div>`
                   : ''
               }
               <div class="intake-studio-actions">
@@ -2836,7 +2877,13 @@ async function commitIntakeQueue() {
           ? {
               preset: q.studio.preset || 'museum',
               autoPolished: Boolean(q.studio.autoPolished),
-              ...(hasBackdrop ? { backdrop: q.studio.backdrop || state.backdropPrefs.backdrop, backdropMode: q.studio.backdropMode } : {}),
+              ...(hasBackdrop
+                ? {
+                    backdrop: q.studio.backdrop || state.backdropPrefs.backdrop,
+                    backdropMode: q.studio.backdropMode,
+                    paperFlatness: q.studio.paperFlatness || state.backdropPrefs.paperFlatness || 'natural',
+                  }
+                : {}),
             }
           : null;
 
@@ -3639,10 +3686,12 @@ async function generate3DModelForArtwork(target) {
   }
 }
 
-async function previewLightboxStudioBackdrop(target, mode, backdropId) {
+async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessId) {
   if (!target || state.lightboxBackdropBusy || state.lightboxBakeBusy) return;
   const cfg = getStudioBackdropConfig(backdropId || state.lightboxBackdropChoice || state.backdropPrefs.backdrop);
+  const flatCfg = getPaperFlatnessConfig(flatnessId || state.lightboxPaperFlatness || state.backdropPrefs.paperFlatness);
   state.lightboxBackdropChoice = cfg.id;
+  state.lightboxPaperFlatness = flatCfg.id;
   state.lightboxBackdropBusy = true;
   state.lightboxStageMode = 'photos';
   state.lightboxAngleIdx = 0;
@@ -3650,8 +3699,8 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId) {
   const hasCachedCutout = state.lightboxCutoutCache && state.lightboxCutoutCache.itemId === target.id && state.lightboxCutoutCache.blob;
   state.lightboxBackdropStatus =
     mode === 'ai-cutout' && !hasCachedCutout
-      ? `Isolating artwork & setting ${cfg.label} backdrop…`
-      : `Rendering ${cfg.label} studio backdrop preview…`;
+      ? `Isolating artwork & protecting paper texture for ${cfg.label}…`
+      : `Rendering ${cfg.label} (${flatCfg.shortLabel}) preview…`;
   renderLightbox();
 
   try {
@@ -3685,7 +3734,9 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId) {
     try {
       processed = await compositeArtworkOnBackdrop(compSource, {
         mode: effectiveMode,
+        originalSource: sourceUrl,
         backdrop: cfg.id,
+        paperFlatness: flatCfg.id,
         autoBalance: true,
         tilt: effectiveMode === 'museum-mat' ? sd.tilt || 0 : 0,
         trim: effectiveMode === 'museum-mat' ? sd.trim || 0 : 0,
@@ -3697,7 +3748,9 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId) {
         showToast(compErr.message);
         processed = await compositeArtworkOnBackdrop(sourceUrl, {
           mode: 'museum-mat',
+          originalSource: sourceUrl,
           backdrop: cfg.id,
+          paperFlatness: flatCfg.id,
           autoBalance: true,
           tilt: sd.tilt || 0,
           trim: sd.trim || 0,
@@ -3712,8 +3765,12 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId) {
     const palette = palCanvas ? extractPigmentPalette(palCanvas, 5) : target.palette;
     state.lightboxBackdropDraft = {
       itemId: target.id,
-      mode: effectiveMode,
+      mode: processed.backdropMode || effectiveMode,
+      requestedMode: mode,
       backdrop: cfg.id,
+      paperFlatness: flatCfg.id,
+      paperProtected: Boolean(processed.paperProtected),
+      protectionNote: processed.protectionNote || '',
       processed: { ...processed, palette },
     };
   } catch (err) {
@@ -3748,6 +3805,7 @@ function openLightbox(id, startEditing = false) {
   state.lightboxModelAutoRotate = true;
   state.lightboxStudioDraft = state.lightboxEditing ? normalizeStudioSettings(item?.metadata?.studio) : null;
   state.lightboxBackdropChoice = item?.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
+  state.lightboxPaperFlatness = item?.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
   if (model3d) ensureModelViewerLoaded().catch(() => {});
   preloadArtworkFrames(getArtworkFrames(item));
   syncPlateUrl(id);
@@ -3798,6 +3856,7 @@ function navigateLightbox(delta) {
   state.lightboxBackdropDraft = null;
   state.lightboxBackdropStatus = '';
   state.lightboxBackdropChoice = next?.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
+  state.lightboxPaperFlatness = next?.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
   state.lightboxGen3dError = null;
   state.lightboxGen3dErrorCode = null;
   state.confirmDeleteId = null;
@@ -3955,7 +4014,13 @@ function renderLightbox() {
           backdropDraft
             ? `<div class="turntable-hint-pill is-backdrop-preview" aria-live="polite">
                  <span aria-hidden="true">✦</span>
-                 <span>Previewing <strong>${esc(getStudioBackdropConfig(backdropDraft.backdrop).label)}</strong> (${backdropDraft.mode === 'ai-cutout' ? 'AI Cutout' : 'Uniform Mat'}) · Unsaved</span>
+                 <span>Previewing <strong>${esc(getStudioBackdropConfig(backdropDraft.backdrop).label)}</strong> (${
+                   backdropDraft.paperProtected
+                     ? 'Paper Protected'
+                     : backdropDraft.mode === 'ai-cutout'
+                     ? 'Smart Cutout'
+                     : 'Paper & Mat'
+                 } · ${esc(getPaperFlatnessConfig(backdropDraft.paperFlatness).shortLabel)}) · Unsaved</span>
                </div>`
             : isTurntable
             ? `<div class="turntable-hint-pill" aria-live="polite">
@@ -4002,6 +4067,8 @@ function renderLightbox() {
     const selected3dPreset = getGen3dPreset(state.lightboxGen3dQuality);
     const usedAnglesCount = Math.min(frames.length, selected3dPreset.maxAngles);
     const activeBackdropId = backdropDraft?.backdrop || state.lightboxBackdropChoice || item.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
+    const activeFlatnessId = backdropDraft?.paperFlatness || state.lightboxPaperFlatness || item.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+    const draftActiveMode = backdropDraft ? backdropDraft.requestedMode || backdropDraft.mode : null;
     const savedOrigAvailable = hasSavedOriginalPhoto(item);
     const sqlBucketSnippet =
       state.lightboxGen3dErrorCode === 'BUCKET_SIZE_LIMIT'
@@ -4052,18 +4119,36 @@ function renderLightbox() {
             <div class="edit-studio-bake-row">
               <button
                 type="button"
-                class="studio-action-pill ${backdropDraft ? (backdropDraft.mode === 'ai-cutout' ? 'is-active' : '') : 'is-highlight'}"
+                class="studio-action-pill ${draftActiveMode ? (draftActiveMode === 'ai-cutout' ? 'is-active' : '') : 'is-highlight'}"
                 data-lb-apply-backdrop="ai-cutout"
                 ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
-                title="Remove table/wall clutter via AI and center on the uniform museum backdrop"
-              >✦ AI Clean Backdrop</button>
+                title="Removes tables & clutter cleanly — automatically guards paper drawings against clipping"
+              >✦ Smart Cutout</button>
               <button
                 type="button"
-                class="studio-action-pill ${backdropDraft?.mode === 'museum-mat' ? 'is-active' : ''}"
+                class="studio-action-pill ${draftActiveMode === 'museum-mat' ? 'is-active' : ''}"
                 data-lb-apply-backdrop="museum-mat"
                 ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
-                title="Keep full-bleed painting intact and mount evenly on the uniform backdrop"
-              >▢ Uniform Mat</button>
+                title="Keeps the full textured paper sheet 100% intact, evens lighting & mounts evenly on the uniform backdrop"
+              >▢ Paper &amp; Mat</button>
+            </div>
+            <div class="backdrop-flatness-row" role="radiogroup" aria-label="Paper lighting flatness and texture">
+              <span class="mono backdrop-flatness-label">PAPER LIGHT</span>
+              <div class="backdrop-mode-toggle">
+                ${STUDIO_PAPER_FLATNESS.map(
+                  (f) => `
+                  <button
+                    type="button"
+                    class="backdrop-mode-pill ${activeFlatnessId === f.id ? 'is-active' : ''}"
+                    data-lb-paper-flatness="${esc(f.id)}"
+                    role="radio"
+                    aria-checked="${activeFlatnessId === f.id ? 'true' : 'false'}"
+                    title="${esc(f.desc)}"
+                    ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
+                  >${esc(f.shortLabel)}</button>
+                `
+                ).join('')}
+              </div>
             </div>
             ${
               state.lightboxBackdropBusy && state.lightboxBackdropStatus
@@ -4071,6 +4156,11 @@ function renderLightbox() {
                      <span class="model3d-spinner" aria-hidden="true"></span>
                      <span>${esc(state.lightboxBackdropStatus)}</span>
                    </div>`
+                : ''
+            }
+            ${
+              backdropDraft?.paperProtected && backdropDraft.protectionNote
+                ? `<div class="backdrop-note-chip is-info">✓ ${esc(backdropDraft.protectionNote)}</div>`
                 : ''
             }
             ${
@@ -4084,7 +4174,7 @@ function renderLightbox() {
                      </button>
                    </div>`
                 : `<p class="edit-acquisition-hint">
-                     Preview on the stage first before saving — your original untouched camera photo is kept safely so you can restore anytime.
+                     Preserves natural paper texture while evening out uneven shadows. Original photo is kept safely so you can restore anytime.
                    </p>`
             }
           </div>
@@ -5454,11 +5544,24 @@ function bindEvents() {
         return;
       }
 
+      const flatBtn = e.target.closest('[data-deposit-paper-flatness]');
+      if (flatBtn) {
+        const nextFlat = flatBtn.getAttribute('data-deposit-paper-flatness');
+        if (!nextFlat || state.intakeQueue.some((q) => q.studioBusy)) return;
+        state.backdropPrefs = { ...state.backdropPrefs, paperFlatness: nextFlat };
+        saveBackdropPrefs(state.backdropPrefs);
+        renderDepositBackdropBar();
+        // Instantly update active queued items with the new lighting flatness (uses cached cutout!)
+        await applyStudioBackdropToAllQueued({ paperFlatness: nextFlat, forceAll: false });
+        return;
+      }
+
       if (e.target.closest('[data-deposit-apply-all-backdrop]')) {
         if (state.intakeQueue.some((q) => q.studioBusy)) return;
         await applyStudioBackdropToAllQueued({
           mode: state.backdropPrefs.mode,
           backdrop: state.backdropPrefs.backdrop,
+          paperFlatness: state.backdropPrefs.paperFlatness,
           forceAll: true,
         });
         const cfg = getStudioBackdropConfig(state.backdropPrefs.backdrop);
@@ -6029,7 +6132,8 @@ function bindEvents() {
         saveBackdropPrefs(state.backdropPrefs);
         const target = state.artworks.find((x) => x.id === state.lightboxId);
         if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
-          await previewLightboxStudioBackdrop(target, state.lightboxBackdropDraft.mode, nextId);
+          const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+          await previewLightboxStudioBackdrop(target, previewMode, nextId, state.lightboxPaperFlatness);
         } else {
           const box = lbBackdropSwatchBtn.closest('.edit-backdrop-box');
           if (box) {
@@ -6044,12 +6148,37 @@ function bindEvents() {
       return;
     }
 
+    const lbPaperFlatnessBtn = e.target.closest('[data-lb-paper-flatness]');
+    if (lbPaperFlatnessBtn && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      const nextFlat = lbPaperFlatnessBtn.getAttribute('data-lb-paper-flatness');
+      if (nextFlat) {
+        state.lightboxPaperFlatness = nextFlat;
+        state.backdropPrefs = { ...state.backdropPrefs, paperFlatness: nextFlat };
+        saveBackdropPrefs(state.backdropPrefs);
+        const target = state.artworks.find((x) => x.id === state.lightboxId);
+        if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+          const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+          await previewLightboxStudioBackdrop(target, previewMode, state.lightboxBackdropChoice, nextFlat);
+        } else {
+          const box = lbPaperFlatnessBtn.closest('.edit-backdrop-box');
+          if (box) {
+            box.querySelectorAll('[data-lb-paper-flatness]').forEach((b) => {
+              const active = b.getAttribute('data-lb-paper-flatness') === nextFlat;
+              b.classList.toggle('is-active', active);
+              b.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+          }
+        }
+      }
+      return;
+    }
+
     const lbApplyBackdropBtn = e.target.closest('[data-lb-apply-backdrop]');
     if (lbApplyBackdropBtn && state.auth.isCurator) {
       const mode = lbApplyBackdropBtn.getAttribute('data-lb-apply-backdrop') || 'ai-cutout';
       const target = state.artworks.find((x) => x.id === state.lightboxId);
       if (target) {
-        await previewLightboxStudioBackdrop(target, mode, state.lightboxBackdropChoice);
+        await previewLightboxStudioBackdrop(target, mode, state.lightboxBackdropChoice, state.lightboxPaperFlatness);
       }
       return;
     }
