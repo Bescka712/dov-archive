@@ -51,11 +51,13 @@ import {
 import {
   STUDIO_BACKDROPS,
   STUDIO_BACKDROP_MODES,
+  STUDIO_CUTOUT_SENSITIVITY,
   STUDIO_FRAMES,
   STUDIO_PAPER_FLATNESS,
   STUDIO_PRESETS,
   compositeArtworkOnBackdrop,
   cropRectsEqual,
+  getCutoutSensitivityConfig,
   getPaperFlatnessConfig,
   getStudioBackdropConfig,
   getStudioFrameConfig,
@@ -71,7 +73,14 @@ import {
 const BACKDROP_PREFS_STORAGE_KEY = 'dov_studio_backdrop_prefs_v1';
 
 function loadBackdropPrefs() {
-  const fallback = { autoApply: true, backdrop: 'gallery', mode: 'ai-cutout', paperFlatness: 'natural', frame: 'none' };
+  const fallback = {
+    autoApply: true,
+    backdrop: 'gallery',
+    mode: 'ai-cutout',
+    paperFlatness: 'natural',
+    cutoutSensitivity: 'high',
+    frame: 'none',
+  };
   try {
     const raw = JSON.parse(localStorage.getItem(BACKDROP_PREFS_STORAGE_KEY) || 'null');
     if (!raw || typeof raw !== 'object') return fallback;
@@ -80,6 +89,9 @@ function loadBackdropPrefs() {
       backdrop: STUDIO_BACKDROPS.some((b) => b.id === raw.backdrop) ? raw.backdrop : 'gallery',
       mode: raw.mode === 'museum-mat' ? 'museum-mat' : 'ai-cutout',
       paperFlatness: STUDIO_PAPER_FLATNESS.some((f) => f.id === raw.paperFlatness) ? raw.paperFlatness : 'natural',
+      cutoutSensitivity: STUDIO_CUTOUT_SENSITIVITY.some((s) => s.id === raw.cutoutSensitivity)
+        ? raw.cutoutSensitivity
+        : 'high',
       frame: STUDIO_FRAMES.some((f) => f.id === raw.frame) ? raw.frame : 'none',
     };
   } catch {
@@ -200,11 +212,12 @@ const state = {
   lightboxBakeBusy: false,
   lightboxBackdropChoice: loadBackdropPrefs().backdrop,
   lightboxPaperFlatness: loadBackdropPrefs().paperFlatness,
+  lightboxCutoutSensitivity: loadBackdropPrefs().cutoutSensitivity,
   lightboxFrameChoice: loadBackdropPrefs().frame,
   lightboxBackdropBusy: false,
   lightboxBackdropStatus: '',
   lightboxBackdropDraft: null, // { mode, backdrop, processed }
-  lightboxCutoutCache: null, // { itemId, geomKey, blob }
+  lightboxCutoutCache: null, // { itemId, geomKey, blob, guideBoosted }
   lightboxGen3dQuality: 'rodin-pro',
   lightboxGen3dBusy: false,
   lightboxGen3dProgress: '',
@@ -2046,6 +2059,7 @@ function renderDepositBackdropBar() {
   const prefs = state.backdropPrefs;
   const activeCfg = getStudioBackdropConfig(prefs.backdrop);
   const activeFlatness = getPaperFlatnessConfig(prefs.paperFlatness);
+  const activeSensitivity = getCutoutSensitivityConfig(prefs.cutoutSensitivity);
   const activeFrame = getStudioFrameConfig(prefs.frame);
   const anyBusy = state.intakeQueue.some((q) => q.studioBusy);
   const queuedNeedsApply = state.intakeQueue.some(
@@ -2056,6 +2070,7 @@ function renderDepositBackdropBar() {
         q.studio.backdrop !== prefs.backdrop ||
         q.studio.backdropMode !== prefs.mode ||
         (q.studio.paperFlatness || 'natural') !== activeFlatness.id ||
+        (q.studio.cutoutSensitivity || 'high') !== activeSensitivity.id ||
         (q.studio.frame || 'none') !== activeFrame.id)
   );
 
@@ -2064,7 +2079,7 @@ function renderDepositBackdropBar() {
       <div class="deposit-backdrop-head">
         <div class="deposit-backdrop-title-group">
           <span class="mono edit-acquisition-label">UNIFORM STUDIO BACKDROP &amp; FRAMING</span>
-          <span class="deposit-backdrop-sub">Cleans up backgrounds while preserving paper texture — then dress with a matte, border, or gallery frame</span>
+          <span class="deposit-backdrop-sub">Cleans up backgrounds (tuned for white paper on white backgrounds) — then dress with a matte, border, or gallery frame</span>
         </div>
         <button
           type="button"
@@ -2113,6 +2128,24 @@ function renderDepositBackdropBar() {
           `
           ).join('')}
         </div>
+        <div class="backdrop-flatness-group" role="radiogroup" aria-label="AI cutout edge sensitivity">
+          <span class="mono backdrop-flatness-label">AI EDGE</span>
+          <div class="backdrop-mode-toggle">
+            ${STUDIO_CUTOUT_SENSITIVITY.map(
+              (cs) => `
+              <button
+                type="button"
+                class="backdrop-mode-pill ${activeSensitivity.id === cs.id ? 'is-active' : ''}"
+                data-deposit-cutout-sensitivity="${esc(cs.id)}"
+                role="radio"
+                aria-checked="${activeSensitivity.id === cs.id ? 'true' : 'false'}"
+                title="${esc(cs.desc)}"
+                ${anyBusy ? 'disabled' : ''}
+              >${esc(cs.shortLabel)}</button>
+            `
+            ).join('')}
+          </div>
+        </div>
         <div class="backdrop-flatness-group" role="radiogroup" aria-label="Paper lighting flatness and texture">
           <span class="mono backdrop-flatness-label">PAPER LIGHT</span>
           <div class="backdrop-mode-toggle">
@@ -2143,20 +2176,26 @@ function renderDepositBackdropBar() {
   `;
 }
 
-async function applyStudioBackdropToAllQueued({ mode, backdrop, paperFlatness, frame, forceAll = false } = {}) {
+async function applyStudioBackdropToAllQueued({ mode, backdrop, paperFlatness, cutoutSensitivity, frame, forceAll = false } = {}) {
   const targetMode = mode || state.backdropPrefs.mode;
   const targetBackdrop = backdrop || state.backdropPrefs.backdrop;
   const targetFlatness = paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  const targetSensitivity = cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high';
   const targetFrame = frame || state.backdropPrefs.frame || 'none';
   for (const item of state.intakeQueue) {
     if (!item.previewable) continue;
     const curMode = item.studio?.backdropMode || 'original';
     if (!forceAll && curMode === 'original') continue;
+    if ((item.cutoutSensitivity || 'high') !== targetSensitivity) {
+      item.cutoutBlob = null;
+      item.cutoutGuideBoosted = false;
+    }
     item.studio = {
       ...(item.studio || { preset: 'museum', autoPolished: true, rotate90: 0, trim: 0 }),
       backdropMode: forceAll ? targetMode : curMode,
       backdrop: targetBackdrop,
       paperFlatness: targetFlatness,
+      cutoutSensitivity: targetSensitivity,
       frame: targetFrame,
       autoPolished: true,
     };
@@ -2174,21 +2213,29 @@ async function rebuildIntakeVisuals(item) {
     backdropMode: 'original',
     backdrop: state.backdropPrefs.backdrop,
     paperFlatness: state.backdropPrefs.paperFlatness || 'natural',
+    cutoutSensitivity: state.backdropPrefs.cutoutSensitivity || 'high',
     frame: state.backdropPrefs.frame || 'none',
   };
   const mode = s.backdropMode || 'original';
   const backdropId = s.backdrop || state.backdropPrefs.backdrop || 'gallery';
   const paperFlatness = s.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  const cutoutSensitivity = s.cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high';
   const frameId = s.frame || state.backdropPrefs.frame || 'none';
   const backdropCfg = getStudioBackdropConfig(backdropId);
+  const sensCfg = getCutoutSensitivityConfig(cutoutSensitivity);
   const frameCfg = getStudioFrameConfig(frameId);
+
+  if (item.cutoutBlob && item.cutoutSensitivity && item.cutoutSensitivity !== sensCfg.id) {
+    item.cutoutBlob = null;
+    item.cutoutGuideBoosted = false;
+  }
 
   item.studioBusy = true;
   item.backdropError = null;
   item.backdropNote = '';
   item.backdropStatus =
     mode === 'ai-cutout' && !item.cutoutBlob
-      ? `Isolating artwork & setting ${backdropCfg.label}${frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : ''}…`
+      ? `Isolating artwork (${sensCfg.shortLabel} edge) & setting ${backdropCfg.label}${frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : ''}…`
       : mode !== 'original'
       ? `Applying ${backdropCfg.label}${frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : ''}…`
       : '';
@@ -2201,13 +2248,17 @@ async function rebuildIntakeVisuals(item) {
     if (mode === 'ai-cutout' || mode === 'museum-mat') {
       let effectiveMode = mode;
       let cutoutSource = rawSrc;
+      let guideBoosted = Boolean(item.cutoutGuideBoosted);
 
       if (effectiveMode === 'ai-cutout') {
         if (!item.cutoutBlob) {
           try {
-            const apiInput = await prepareImageForBackdropApi(rawSrc, 1600);
-            const { blob } = await requestStudioCutoutBlob(apiInput);
+            const prepared = await prepareImageForBackdropApi(rawSrc, 1600, { sensitivity: sensCfg.id });
+            const { blob } = await requestStudioCutoutBlob(prepared.imageUrl, { sensitivity: sensCfg.id });
             item.cutoutBlob = blob;
+            item.cutoutSensitivity = sensCfg.id;
+            item.cutoutGuideBoosted = Boolean(prepared.guideBoosted);
+            guideBoosted = item.cutoutGuideBoosted;
           } catch (cutErr) {
             if (cutErr?.code === 'API_UNAVAILABLE' || cutErr?.code === 'MISSING_FAL_KEY') {
               effectiveMode = 'museum-mat';
@@ -2228,6 +2279,8 @@ async function rebuildIntakeVisuals(item) {
         out = await compositeArtworkOnBackdrop(cutoutSource, {
           mode: effectiveMode,
           originalSource: rawSrc,
+          guideBoosted: effectiveMode === 'ai-cutout' ? guideBoosted : false,
+          sensitivity: sensCfg.id,
           backdrop: backdropId,
           paperFlatness,
           frame: frameId,
@@ -2243,6 +2296,8 @@ async function rebuildIntakeVisuals(item) {
           out = await compositeArtworkOnBackdrop(rawSrc, {
             mode: 'museum-mat',
             originalSource: rawSrc,
+            guideBoosted: false,
+            sensitivity: sensCfg.id,
             backdrop: backdropId,
             paperFlatness,
             frame: frameId,
@@ -2260,6 +2315,7 @@ async function rebuildIntakeVisuals(item) {
         item.backdropNote = out.protectionNote;
       }
       s.paperFlatness = out.paperFlatness || paperFlatness;
+      s.cutoutSensitivity = out.cutoutSensitivity || sensCfg.id;
       s.frame = out.frame || frameId;
       item.imageSrc = out.dataUrl;
       item.thumbDataUrl = out.thumbDataUrl;
@@ -2484,6 +2540,7 @@ async function handleIncomingFiles(fileList) {
         backdropMode: prefs.autoApply ? prefs.mode : 'original',
         backdrop: prefs.backdrop,
         paperFlatness: prefs.paperFlatness || 'natural',
+        cutoutSensitivity: prefs.cutoutSensitivity || 'high',
         frame: prefs.frame || 'none',
       },
       studioBusy: false,
@@ -2934,6 +2991,7 @@ async function commitIntakeQueue() {
                     backdrop: q.studio.backdrop || state.backdropPrefs.backdrop,
                     backdropMode: q.studio.backdropMode,
                     paperFlatness: q.studio.paperFlatness || state.backdropPrefs.paperFlatness || 'natural',
+                    cutoutSensitivity: q.studio.cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high',
                     frame: q.studio.frame || state.backdropPrefs.frame || 'none',
                   }
                 : {}),
@@ -3813,19 +3871,23 @@ async function generate3DModelForArtwork(target) {
   }
 }
 
-async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessId, frameId) {
+async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessId, frameId, sensitivityId) {
   if (!target || state.lightboxBackdropBusy || state.lightboxBakeBusy) return;
   const cfg = getStudioBackdropConfig(backdropId || state.lightboxBackdropChoice || state.backdropPrefs.backdrop);
   const flatCfg = getPaperFlatnessConfig(flatnessId || state.lightboxPaperFlatness || state.backdropPrefs.paperFlatness);
   const frameCfg = getStudioFrameConfig(frameId || state.lightboxFrameChoice || state.backdropPrefs.frame);
+  const sensCfg = getCutoutSensitivityConfig(
+    sensitivityId || state.lightboxCutoutSensitivity || state.backdropPrefs.cutoutSensitivity
+  );
   const sd = state.lightboxStudioDraft || normalizeStudioSettings(target.metadata?.studio);
   const activeCrop = normalizeCropRect(sd.crop);
   const activeTilt = sd.tilt || 0;
   const activeTrim = sd.trim || 0;
-  const geomKey = JSON.stringify({ crop: activeCrop, tilt: activeTilt, trim: activeTrim });
+  const geomKey = JSON.stringify({ crop: activeCrop, tilt: activeTilt, trim: activeTrim, sensitivity: sensCfg.id });
 
   state.lightboxBackdropChoice = cfg.id;
   state.lightboxPaperFlatness = flatCfg.id;
+  state.lightboxCutoutSensitivity = sensCfg.id;
   state.lightboxFrameChoice = frameCfg.id;
   state.lightboxBackdropBusy = true;
   state.lightboxCropping = false;
@@ -3841,7 +3903,7 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
   const frameSuffix = frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : '';
   state.lightboxBackdropStatus =
     mode === 'ai-cutout' && !hasCachedCutout
-      ? `Isolating artwork & protecting paper texture for ${cfg.label}${frameSuffix}…`
+      ? `Isolating artwork (${sensCfg.shortLabel} edge sensitivity) for ${cfg.label}${frameSuffix}…`
       : `Rendering ${cfg.label}${frameSuffix} (${flatCfg.shortLabel}) preview…`;
   renderLightbox();
 
@@ -3851,17 +3913,24 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
     let effectiveMode = mode;
     let compSource = sourceUrl;
     let sourceAlreadyCropped = false;
+    let guideBoosted = false;
 
     if (effectiveMode === 'ai-cutout') {
       if (!hasCachedCutout) {
         try {
-          const apiInput = await prepareImageForBackdropApi(sourceUrl, 1600, {
+          const prepared = await prepareImageForBackdropApi(sourceUrl, 1600, {
             crop: activeCrop,
             tilt: activeTilt,
             trim: activeTrim,
+            sensitivity: sensCfg.id,
           });
-          const { blob } = await requestStudioCutoutBlob(apiInput);
-          state.lightboxCutoutCache = { itemId: target.id, geomKey, blob };
+          const { blob } = await requestStudioCutoutBlob(prepared.imageUrl, { sensitivity: sensCfg.id });
+          state.lightboxCutoutCache = {
+            itemId: target.id,
+            geomKey,
+            blob,
+            guideBoosted: Boolean(prepared.guideBoosted),
+          };
         } catch (cutErr) {
           if (cutErr?.code === 'API_UNAVAILABLE' || cutErr?.code === 'MISSING_FAL_KEY') {
             effectiveMode = 'museum-mat';
@@ -3878,6 +3947,7 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
       ) {
         compSource = state.lightboxCutoutCache.blob;
         sourceAlreadyCropped = true;
+        guideBoosted = Boolean(state.lightboxCutoutCache.guideBoosted);
       }
     }
 
@@ -3888,6 +3958,8 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
         originalSource: sourceUrl,
         crop: activeCrop,
         sourceAlreadyCropped,
+        guideBoosted: effectiveMode === 'ai-cutout' ? guideBoosted : false,
+        sensitivity: sensCfg.id,
         backdrop: cfg.id,
         paperFlatness: flatCfg.id,
         frame: frameCfg.id,
@@ -3905,6 +3977,8 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
           originalSource: sourceUrl,
           crop: activeCrop,
           sourceAlreadyCropped: false,
+          guideBoosted: false,
+          sensitivity: sensCfg.id,
           backdrop: cfg.id,
           paperFlatness: flatCfg.id,
           frame: frameCfg.id,
@@ -3926,6 +4000,7 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
       requestedMode: mode,
       backdrop: cfg.id,
       paperFlatness: flatCfg.id,
+      cutoutSensitivity: sensCfg.id,
       frame: frameCfg.id,
       crop: activeCrop,
       paperProtected: Boolean(processed.paperProtected),
@@ -3969,6 +4044,8 @@ function openLightbox(id, startEditing = false) {
   state.lightboxStudioDraft = state.lightboxEditing ? normalizeStudioSettings(item?.metadata?.studio) : null;
   state.lightboxBackdropChoice = item?.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
   state.lightboxPaperFlatness = item?.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  state.lightboxCutoutSensitivity =
+    item?.metadata?.studio?.cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high';
   state.lightboxFrameChoice = item?.metadata?.studio?.frame || state.backdropPrefs.frame || 'none';
   if (model3d) ensureModelViewerLoaded().catch(() => {});
   preloadArtworkFrames(getArtworkFrames(item));
@@ -4029,6 +4106,8 @@ function navigateLightbox(delta) {
   state.lightboxCropDirty = false;
   state.lightboxBackdropChoice = next?.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
   state.lightboxPaperFlatness = next?.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  state.lightboxCutoutSensitivity =
+    next?.metadata?.studio?.cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high';
   state.lightboxFrameChoice = next?.metadata?.studio?.frame || state.backdropPrefs.frame || 'none';
   state.lightboxGen3dError = null;
   state.lightboxGen3dErrorCode = null;
@@ -4327,6 +4406,7 @@ function renderLightbox() {
     const usedAnglesCount = Math.min(frames.length, selected3dPreset.maxAngles);
     const activeBackdropId = backdropDraft?.backdrop || state.lightboxBackdropChoice || item.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
     const activeFlatnessId = backdropDraft?.paperFlatness || state.lightboxPaperFlatness || item.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+    const activeSensitivityId = backdropDraft?.cutoutSensitivity || state.lightboxCutoutSensitivity || item.metadata?.studio?.cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high';
     const activeFrameId = backdropDraft?.frame || state.lightboxFrameChoice || item.metadata?.studio?.frame || state.backdropPrefs.frame || 'none';
     const draftActiveMode = backdropDraft ? backdropDraft.requestedMode || backdropDraft.mode : null;
     const savedOrigAvailable = hasSavedOriginalPhoto(item);
@@ -4395,7 +4475,7 @@ function renderLightbox() {
                 class="studio-action-pill ${draftActiveMode ? (draftActiveMode === 'ai-cutout' ? 'is-active' : '') : 'is-highlight'}"
                 data-lb-apply-backdrop="ai-cutout"
                 ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
-                title="Removes tables & clutter cleanly — automatically guards paper drawings against clipping"
+                title="Removes white/cluttered backgrounds cleanly — tuned for white paper on white backgrounds"
               >✦ Smart Cutout</button>
               <button
                 type="button"
@@ -4404,6 +4484,24 @@ function renderLightbox() {
                 ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
                 title="Keeps the full textured paper sheet 100% intact, evens lighting & mounts evenly on the uniform backdrop"
               >▢ Paper &amp; Mat</button>
+            </div>
+            <div class="backdrop-flatness-row" role="radiogroup" aria-label="AI cutout edge sensitivity">
+              <span class="mono backdrop-flatness-label">AI EDGE</span>
+              <div class="backdrop-mode-toggle">
+                ${STUDIO_CUTOUT_SENSITIVITY.map(
+                  (cs) => `
+                  <button
+                    type="button"
+                    class="backdrop-mode-pill ${activeSensitivityId === cs.id ? 'is-active' : ''}"
+                    data-lb-cutout-sensitivity="${esc(cs.id)}"
+                    role="radio"
+                    aria-checked="${activeSensitivityId === cs.id ? 'true' : 'false'}"
+                    title="${esc(cs.desc)}"
+                    ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
+                  >${esc(cs.shortLabel)}</button>
+                `
+                ).join('')}
+              </div>
             </div>
             <div class="backdrop-flatness-row" role="radiogroup" aria-label="Paper lighting flatness and texture">
               <span class="mono backdrop-flatness-label">PAPER LIGHT</span>
@@ -5858,6 +5956,17 @@ function bindEvents() {
         return;
       }
 
+      const sensBtn = e.target.closest('[data-deposit-cutout-sensitivity]');
+      if (sensBtn) {
+        const nextSens = sensBtn.getAttribute('data-deposit-cutout-sensitivity');
+        if (!nextSens || state.intakeQueue.some((q) => q.studioBusy)) return;
+        state.backdropPrefs = { ...state.backdropPrefs, cutoutSensitivity: nextSens };
+        saveBackdropPrefs(state.backdropPrefs);
+        renderDepositBackdropBar();
+        await applyStudioBackdropToAllQueued({ cutoutSensitivity: nextSens, forceAll: false });
+        return;
+      }
+
       const flatBtn = e.target.closest('[data-deposit-paper-flatness]');
       if (flatBtn) {
         const nextFlat = flatBtn.getAttribute('data-deposit-paper-flatness');
@@ -5888,6 +5997,7 @@ function bindEvents() {
           mode: state.backdropPrefs.mode,
           backdrop: state.backdropPrefs.backdrop,
           paperFlatness: state.backdropPrefs.paperFlatness,
+          cutoutSensitivity: state.backdropPrefs.cutoutSensitivity,
           frame: state.backdropPrefs.frame,
           forceAll: true,
         });
@@ -6693,6 +6803,37 @@ function bindEvents() {
           if (box) {
             box.querySelectorAll('[data-lb-frame]').forEach((b) => {
               const active = b.getAttribute('data-lb-frame') === nextFrame;
+              b.classList.toggle('is-active', active);
+              b.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    const lbCutoutSensBtn = e.target.closest('[data-lb-cutout-sensitivity]');
+    if (lbCutoutSensBtn && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      const nextSens = lbCutoutSensBtn.getAttribute('data-lb-cutout-sensitivity');
+      if (nextSens) {
+        state.lightboxCutoutSensitivity = nextSens;
+        state.backdropPrefs = { ...state.backdropPrefs, cutoutSensitivity: nextSens };
+        saveBackdropPrefs(state.backdropPrefs);
+        const target = state.artworks.find((x) => x.id === state.lightboxId);
+        if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+          await previewLightboxStudioBackdrop(
+            target,
+            'ai-cutout',
+            state.lightboxBackdropChoice,
+            state.lightboxPaperFlatness,
+            state.lightboxFrameChoice,
+            nextSens
+          );
+        } else {
+          const box = lbCutoutSensBtn.closest('.edit-backdrop-box');
+          if (box) {
+            box.querySelectorAll('[data-lb-cutout-sensitivity]').forEach((b) => {
+              const active = b.getAttribute('data-lb-cutout-sensitivity') === nextSens;
               b.classList.toggle('is-active', active);
               b.setAttribute('aria-checked', active ? 'true' : 'false');
             });

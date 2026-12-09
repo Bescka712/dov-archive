@@ -142,40 +142,71 @@ export default async function handler(req, res) {
     });
   }
 
-  // Primary: BiRefNet v2 Heavy at 2048x2048 with foreground refinement (ultra-crisp art edges, pennies/image)
-  // Fallback: Bria RMBG 2.0
-  try {
-    const result = await callFalSegmentation(
-      'fal-ai/birefnet/v2',
-      {
-        image_url: imageUrl,
-        model: 'General Use (Heavy)',
-        operating_resolution: '2048x2048',
-        refine_foreground: true,
-        output_format: 'png',
-      },
-      falKey
-    );
-    return res.status(200).json(result);
-  } catch (primaryErr) {
+  const rawSens = String(body?.sensitivity || 'high').trim().toLowerCase();
+  const sensitivity = rawSens === 'standard' || rawSens === 'max' ? rawSens : 'high';
+
+  // Build ordered segmentation cascade:
+  // - Ultra ('max'): BiRefNet v2 Matting (2048x2048, trained specifically for faint low-contrast edges)
+  //   -> BiRefNet v2 Heavy (2048x2048) -> Bria RMBG 2.0
+  // - High / Standard: BiRefNet v2 Heavy (2048x2048) -> Bria RMBG 2.0
+  const attempts =
+    sensitivity === 'max'
+      ? [
+          {
+            endpoint: 'fal-ai/birefnet/v2',
+            input: {
+              image_url: imageUrl,
+              model: 'Matting',
+              operating_resolution: '2048x2048',
+              refine_foreground: true,
+              output_format: 'png',
+            },
+          },
+          {
+            endpoint: 'fal-ai/birefnet/v2',
+            input: {
+              image_url: imageUrl,
+              model: 'General Use (Heavy)',
+              operating_resolution: '2048x2048',
+              refine_foreground: true,
+              output_format: 'png',
+            },
+          },
+          {
+            endpoint: 'fal-ai/bria/background/remove',
+            input: { image_url: imageUrl },
+          },
+        ]
+      : [
+          {
+            endpoint: 'fal-ai/birefnet/v2',
+            input: {
+              image_url: imageUrl,
+              model: 'General Use (Heavy)',
+              operating_resolution: '2048x2048',
+              refine_foreground: true,
+              output_format: 'png',
+            },
+          },
+          {
+            endpoint: 'fal-ai/bria/background/remove',
+            input: { image_url: imageUrl },
+          },
+        ];
+
+  let lastErr = null;
+  for (const attempt of attempts) {
     try {
-      const fallback = await callFalSegmentation(
-        'fal-ai/bria/background/remove',
-        { image_url: imageUrl },
-        falKey
-      );
-      return res.status(200).json(fallback);
-    } catch (fallbackErr) {
-      const status =
-        primaryErr?.status >= 400 && primaryErr?.status < 600
-          ? primaryErr.status
-          : fallbackErr?.status >= 400 && fallbackErr?.status < 600
-          ? fallbackErr.status
-          : 502;
-      return res.status(status).json({
-        code: 'FAL_CUTOUT_FAILED',
-        error: primaryErr?.message || fallbackErr?.message || 'Could not isolate artwork background.',
-      });
+      const result = await callFalSegmentation(attempt.endpoint, attempt.input, falKey);
+      return res.status(200).json({ ...result, sensitivity });
+    } catch (err) {
+      if (!lastErr) lastErr = err;
     }
   }
+
+  const status = lastErr?.status >= 400 && lastErr?.status < 600 ? lastErr.status : 502;
+  return res.status(status).json({
+    code: 'FAL_CUTOUT_FAILED',
+    error: lastErr?.message || 'Could not isolate artwork background.',
+  });
 }

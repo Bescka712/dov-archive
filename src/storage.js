@@ -899,6 +899,7 @@ export async function replaceArtworkPrimaryImage(item, processed, localList) {
   if (processed.backdrop) studioPatch.backdrop = processed.backdrop;
   if (processed.backdropMode) studioPatch.backdropMode = processed.backdropMode;
   if (processed.paperFlatness) studioPatch.paperFlatness = processed.paperFlatness;
+  if (processed.cutoutSensitivity) studioPatch.cutoutSensitivity = processed.cutoutSensitivity;
   if (processed.frame) studioPatch.frame = processed.frame;
   if ('crop' in processed) {
     if (processed.crop) studioPatch.crop = processed.crop;
@@ -1002,6 +1003,7 @@ export async function restoreArtworkOriginalImage(item, localList) {
   delete nextStudio.backdrop;
   delete nextStudio.backdropMode;
   delete nextStudio.paperFlatness;
+  delete nextStudio.cutoutSensitivity;
   delete nextStudio.frame;
   delete nextStudio.crop;
   nextStudio.autoPolished = false;
@@ -1282,7 +1284,7 @@ export async function persistGenerated3DModel(artworkId, year, modelUrl, info = 
   });
 }
 
-export async function requestStudioCutoutBlob(imageUrl) {
+export async function requestStudioCutoutBlob(imageUrl, { sensitivity = 'high' } = {}) {
   const authHeaders = await getCuratorAuthHeaders();
   const res = await fetch('/api/studio-backdrop', {
     method: 'POST',
@@ -1290,7 +1292,7 @@ export async function requestStudioCutoutBlob(imageUrl) {
       'Content-Type': 'application/json',
       ...authHeaders,
     },
-    body: JSON.stringify({ imageUrl }),
+    body: JSON.stringify({ imageUrl, sensitivity }),
   });
 
   const contentType = res.headers.get('content-type') || '';

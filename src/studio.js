@@ -105,6 +105,42 @@ export const STUDIO_PAPER_FLATNESS = [
   },
 ];
 
+export const STUDIO_CUTOUT_SENSITIVITY = [
+  {
+    id: 'standard',
+    label: 'Standard',
+    shortLabel: 'Standard',
+    desc: 'Classic AI cutout for high-contrast tables, dark surfaces & 3D objects',
+    guideBoost: 0,
+    alphaCut: 24,
+    edgeBarrier: 26,
+    colorTol: 28,
+    haloTrim: 0,
+  },
+  {
+    id: 'high',
+    label: 'High (White-on-White)',
+    shortLabel: 'High',
+    desc: 'Boosts subtle white-on-white paper shadows & warm/cool tints before AI cutout so white paper separates cleanly from white backgrounds',
+    guideBoost: 0.82,
+    alphaCut: 56,
+    edgeBarrier: 13.5,
+    colorTol: 18,
+    haloTrim: 1,
+  },
+  {
+    id: 'max',
+    label: 'Ultra Sensitive',
+    shortLabel: 'Ultra',
+    desc: 'Maximum micro-contrast + BiRefNet Matting + strict shadow-edge lock for nearly invisible white paper edges on white backgrounds',
+    guideBoost: 1.0,
+    alphaCut: 90,
+    edgeBarrier: 9.2,
+    colorTol: 13,
+    haloTrim: 2,
+  },
+];
+
 export const STUDIO_FRAMES = [
   {
     id: 'none',
@@ -156,6 +192,10 @@ export function getStudioBackdropConfig(id) {
 
 export function getPaperFlatnessConfig(id) {
   return STUDIO_PAPER_FLATNESS.find((f) => f.id === id) || STUDIO_PAPER_FLATNESS[0];
+}
+
+export function getCutoutSensitivityConfig(id) {
+  return STUDIO_CUTOUT_SENSITIVITY.find((s) => s.id === id) || STUDIO_CUTOUT_SENSITIVITY[1];
 }
 
 export function getStudioFrameConfig(id) {
@@ -220,9 +260,26 @@ export function normalizeStudioSettings(raw) {
   const backdrop = STUDIO_BACKDROPS.some((b) => b.id === s.backdrop) ? s.backdrop : null;
   const backdropMode = s.backdropMode === 'ai-cutout' || s.backdropMode === 'museum-mat' ? s.backdropMode : null;
   const paperFlatness = STUDIO_PAPER_FLATNESS.some((f) => f.id === s.paperFlatness) ? s.paperFlatness : 'natural';
+  const cutoutSensitivity = STUDIO_CUTOUT_SENSITIVITY.some((cs) => cs.id === s.cutoutSensitivity)
+    ? s.cutoutSensitivity
+    : 'high';
   const frame = STUDIO_FRAMES.some((f) => f.id === s.frame) ? s.frame : 'none';
   const crop = normalizeCropRect(s.crop);
-  return { preset, exposure, contrast, warmth, tilt, trim, autoPolished, backdrop, backdropMode, paperFlatness, frame, crop };
+  return {
+    preset,
+    exposure,
+    contrast,
+    warmth,
+    tilt,
+    trim,
+    autoPolished,
+    backdrop,
+    backdropMode,
+    paperFlatness,
+    cutoutSensitivity,
+    frame,
+    crop,
+  };
 }
 
 export function hasCustomStudioSettings(raw) {
@@ -1045,11 +1102,505 @@ function fillSpuriousInteriorHoles(origData, cutData, width, height, borderRGB) 
 }
 
 /**
- * Compares an AI cutout RGBA buffer against the untouched original photo to detect
- * paper-eating/clipping artifacts (such as erasing parts of white textured paper around
- * marker strokes while leaving jagged paper scraps) and returns a safe recovery plan.
+ * Extracts a white/light paper sheet sitting on a white/light table or wall by flood-filling
+ * inward from the outer perimeter and stopping cleanly on subtle paper-edge cast shadows,
+ * brightness steps, or warm-vs-cool tint boundaries. Strict contour-contrast validation prevents
+ * false positives on full-bleed textured paper sheets that fill the frame edge-to-edge.
  */
-export function analyzeAndHealCutoutBuffers(origData, cutData, width, height) {
+function recoverWhiteOnWhiteSheetAlpha(origData, cutData, width, height, sensCfg) {
+  const n = width * height;
+  if (width < 24 || height < 24) return null;
+
+  const lumArr = new Float32Array(n);
+  const rgArr = new Float32Array(n);
+  const bgArr = new Float32Array(n);
+
+  for (let i = 0; i < n; i += 1) {
+    const idx = i * 4;
+    const r = origData[idx];
+    const g = origData[idx + 1];
+    const b = origData[idx + 2];
+    lumArr[i] = rgbLum(r, g, b);
+    rgArr[i] = r - g;
+    bgArr[i] = b - g;
+  }
+
+  // Sample each of the 4 outer border edges separately (so gentle table lighting gradients stay smooth)
+  const sampleEdge = (coords) => {
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    let cnt = 0;
+    for (let k = 0; k < coords.length; k += 1) {
+      const idx = coords[k] * 4;
+      const r = origData[idx];
+      const g = origData[idx + 1];
+      const b = origData[idx + 2];
+      if (!isLightPaperPixel(r, g, b)) continue;
+      sr += r;
+      sg += g;
+      sb += b;
+      cnt += 1;
+    }
+    return cnt > 0 ? { rgb: [sr / cnt, sg / cnt, sb / cnt], cnt } : null;
+  };
+
+  const margin = Math.max(1, Math.round(Math.min(width, height) * 0.02));
+  const topCoords = [];
+  const botCoords = [];
+  const leftCoords = [];
+  const rightCoords = [];
+  for (let y = 0; y < margin; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      topCoords.push(y * width + x);
+      botCoords.push((height - 1 - y) * width + x);
+    }
+  }
+  for (let y = margin; y < height - margin; y += 1) {
+    for (let x = 0; x < margin; x += 1) {
+      leftCoords.push(y * width + x);
+      rightCoords.push(y * width + (width - 1 - x));
+    }
+  }
+
+  const sideSamples = [sampleEdge(topCoords), sampleEdge(botCoords), sampleEdge(leftCoords), sampleEdge(rightCoords)];
+  const validSides = sideSamples.filter(Boolean);
+  if (validSides.length < 2) return null;
+
+  // Compute robust median RGB across valid sides so a sheet touching 1 edge can't skew the table reference
+  const medCh = (ch) => {
+    const vals = validSides.map((s) => s.rgb[ch]).sort((a, b) => a - b);
+    const m = Math.floor(vals.length / 2);
+    return vals.length % 2 ? vals[m] : (vals[m - 1] + vals[m]) * 0.5;
+  };
+  const globalBg = [medCh(0), medCh(1), medCh(2)];
+  const sideRGB = sideSamples.map((s) => {
+    if (!s) return globalBg;
+    if (rgbDist(s.rgb[0], s.rgb[1], s.rgb[2], globalBg[0], globalBg[1], globalBg[2]) > 22) {
+      return globalBg;
+    }
+    return s.rgb;
+  });
+
+  // Measure outer border variance so noisy textures don't prematurely stop flood-fill
+  let varSum = 0;
+  let varCnt = 0;
+  const allBorder = topCoords.concat(botCoords, leftCoords, rightCoords);
+  for (let k = 0; k < allBorder.length; k += 1) {
+    const idx = allBorder[k] * 4;
+    const r = origData[idx];
+    const g = origData[idx + 1];
+    const b = origData[idx + 2];
+    if (!isLightPaperPixel(r, g, b)) continue;
+    const d = rgbDist(r, g, b, globalBg[0], globalBg[1], globalBg[2]);
+    if (d <= 36) {
+      varSum += d * d;
+      varCnt += 1;
+    }
+  }
+  const borderStd = Math.sqrt(varSum / Math.max(1, varCnt));
+
+  // Build edge-gradient + hairline contact-shadow barrier map
+  const barrier = new Float32Array(n);
+  for (let y = 1; y < height - 1; y += 1) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x += 1) {
+      const p = row + x;
+      const gxL =
+        -lumArr[p - width - 1] +
+        lumArr[p - width + 1] -
+        2 * lumArr[p - 1] +
+        2 * lumArr[p + 1] -
+        lumArr[p + width - 1] +
+        lumArr[p + width + 1];
+      const gyL =
+        -lumArr[p - width - 1] -
+        2 * lumArr[p - width] -
+        lumArr[p - width + 1] +
+        lumArr[p + width - 1] +
+        2 * lumArr[p + width] +
+        lumArr[p + width + 1];
+      const lumGrad = (Math.abs(gxL) + Math.abs(gyL)) * 0.25;
+
+      const gxRG = -rgArr[p - 1] + rgArr[p + 1];
+      const gyRG = -rgArr[p - width] + rgArr[p + width];
+      const gxBG = -bgArr[p - 1] + bgArr[p + 1];
+      const gyBG = -bgArr[p - width] + bgArr[p + width];
+      const chromaGrad = (Math.abs(gxRG) + Math.abs(gyRG) + Math.abs(gxBG) + Math.abs(gyBG)) * 0.85;
+
+      // Thin dark cast shadow hugging a white paper sheet edge (local 5x5 average minus center)
+      let s5 = 0;
+      let c5 = 0;
+      const yMin = y >= 2 ? y - 2 : 0;
+      const yMax = y + 2 < height ? y + 2 : height - 1;
+      const xMin = x >= 2 ? x - 2 : 0;
+      const xMax = x + 2 < width ? x + 2 : width - 1;
+      for (let yy = yMin; yy <= yMax; yy += 2) {
+        const ro = yy * width;
+        for (let xx = xMin; xx <= xMax; xx += 2) {
+          s5 += lumArr[ro + xx];
+          c5 += 1;
+        }
+      }
+      const shadowDip = Math.max(0, s5 / Math.max(1, c5) - lumArr[p]);
+      barrier[p] = lumGrad + chromaGrad + shadowDip * 1.85;
+    }
+  }
+
+  const edgeBarrier = Math.max(sensCfg.edgeBarrier, borderStd * 1.45 + 4.5);
+  const stepTol = Math.max(5.5, sensCfg.colorTol * 0.48 + borderStd * 0.65);
+  const globalTol = sensCfg.colorTol + borderStd * 1.45;
+
+  const expectedBgAt = (x, y) => {
+    const u = x / Math.max(1, width - 1);
+    const v = y / Math.max(1, height - 1);
+    const wL = 1 - u;
+    const wR = u;
+    const wT = 1 - v;
+    const wB = v;
+    const r = (sideRGB[0][0] * wT + sideRGB[1][0] * wB + sideRGB[2][0] * wL + sideRGB[3][0] * wR) * 0.5;
+    const g = (sideRGB[0][1] * wT + sideRGB[1][1] * wB + sideRGB[2][1] * wL + sideRGB[3][1] * wR) * 0.5;
+    const b = (sideRGB[0][2] * wT + sideRGB[1][2] * wB + sideRGB[2][2] * wL + sideRGB[3][2] * wR) * 0.5;
+    return [r, g, b];
+  };
+
+  const isBg = new Uint8Array(n);
+  const queue = new Int32Array(n);
+  let qHead = 0;
+  let qTail = 0;
+
+  const trySeed = (x, y) => {
+    const p = y * width + x;
+    if (isBg[p]) return;
+    const idx = p * 4;
+    const r = origData[idx];
+    const g = origData[idx + 1];
+    const b = origData[idx + 2];
+    if (!isLightPaperPixel(r, g, b)) return;
+    if (barrier[p] >= edgeBarrier) return;
+    const [er, eg, eb] = expectedBgAt(x, y);
+    if (rgbDist(r, g, b, er, eg, eb) > globalTol * 1.15) return;
+    isBg[p] = 1;
+    queue[qTail++] = p;
+  };
+
+  for (let x = 0; x < width; x += 1) {
+    trySeed(x, 0);
+    trySeed(x, height - 1);
+  }
+  for (let y = 1; y < height - 1; y += 1) {
+    trySeed(0, y);
+    trySeed(width - 1, y);
+  }
+  if (qTail === 0) return null;
+
+  const dx = [1, -1, 0, 0];
+  const dy = [0, 0, 1, -1];
+  while (qHead < qTail) {
+    const p = queue[qHead++];
+    const px = p % width;
+    const py = (p - px) / width;
+    const p4 = p * 4;
+    const parR = origData[p4];
+    const parG = origData[p4 + 1];
+    const parB = origData[p4 + 2];
+
+    for (let d = 0; d < 4; d += 1) {
+      const nx = px + dx[d];
+      const ny = py + dy[d];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const np = ny * width + nx;
+      if (isBg[np]) continue;
+      if (barrier[np] >= edgeBarrier) continue;
+
+      const n4 = np * 4;
+      const r = origData[n4];
+      const g = origData[n4 + 1];
+      const b = origData[n4 + 2];
+      if (rgbSat(r, g, b) > 0.22 || lumArr[np] < 142) continue;
+
+      if (rgbDist(r, g, b, parR, parG, parB) > stepTol) continue;
+      const [er, eg, eb] = expectedBgAt(nx, ny);
+      if (rgbDist(r, g, b, er, eg, eb) > globalTol) continue;
+
+      isBg[np] = 1;
+      queue[qTail++] = np;
+    }
+  }
+
+  // Invert background -> interior paper sheet mask, apply 1-pass closing to heal tiny pinholes
+  let mask = new Uint8Array(n);
+  for (let i = 0; i < n; i += 1) mask[i] = isBg[i] ? 0 : 1;
+
+  const dilate = (src) => {
+    const dst = new Uint8Array(n);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        let on = 0;
+        for (let oy = -1; oy <= 1 && !on; oy += 1) {
+          const yy = y + oy;
+          if (yy < 0 || yy >= height) continue;
+          const ro = yy * width;
+          for (let ox = -1; ox <= 1; ox += 1) {
+            const xx = x + ox;
+            if (xx >= 0 && xx < width && src[ro + xx]) {
+              on = 1;
+              break;
+            }
+          }
+        }
+        dst[y * width + x] = on;
+      }
+    }
+    return dst;
+  };
+  const erode = (src) => {
+    const dst = new Uint8Array(n);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        let all = 1;
+        for (let oy = -1; oy <= 1 && all; oy += 1) {
+          const yy = y + oy;
+          if (yy < 0 || yy >= height) { all = 0; break; }
+          const ro = yy * width;
+          for (let ox = -1; ox <= 1; ox += 1) {
+            const xx = x + ox;
+            if (xx < 0 || xx >= width || !src[ro + xx]) {
+              all = 0;
+              break;
+            }
+          }
+        }
+        dst[y * width + x] = all;
+      }
+    }
+    return dst;
+  };
+  mask = erode(dilate(mask));
+
+  // Keep largest connected foreground component
+  const visited = new Uint8Array(n);
+  let bestPixels = null;
+  for (let i = 0; i < n; i += 1) {
+    if (!mask[i] || visited[i]) continue;
+    let h = 0;
+    let t = 0;
+    visited[i] = 1;
+    queue[t++] = i;
+    while (h < t) {
+      const p = queue[h++];
+      const px = p % width;
+      const py = (p - px) / width;
+      if (px > 0 && mask[p - 1] && !visited[p - 1]) { visited[p - 1] = 1; queue[t++] = p - 1; }
+      if (px + 1 < width && mask[p + 1] && !visited[p + 1]) { visited[p + 1] = 1; queue[t++] = p + 1; }
+      if (py > 0 && mask[p - width] && !visited[p - width]) { visited[p - width] = 1; queue[t++] = p - width; }
+      if (py + 1 < height && mask[p + width] && !visited[p + width]) { visited[p + width] = 1; queue[t++] = p + width; }
+    }
+    if (!bestPixels || t > bestPixels.length) {
+      bestPixels = queue.slice(0, t);
+    }
+  }
+  if (!bestPixels || bestPixels.length < n * 0.14) return null;
+
+  const clean = new Uint8Array(n);
+  for (let i = 0; i < bestPixels.length; i += 1) clean[bestPixels[i]] = 1;
+
+  // Fill ALL enclosed interior holes inside the recovered white paper sheet
+  const exterior = new Uint8Array(n);
+  qHead = 0;
+  qTail = 0;
+  const seedExt = (p) => {
+    if (!clean[p] && !exterior[p]) {
+      exterior[p] = 1;
+      queue[qTail++] = p;
+    }
+  };
+  for (let x = 0; x < width; x += 1) {
+    seedExt(x);
+    seedExt((height - 1) * width + x);
+  }
+  for (let y = 1; y < height - 1; y += 1) {
+    seedExt(y * width);
+    seedExt(y * width + (width - 1));
+  }
+  while (qHead < qTail) {
+    const p = queue[qHead++];
+    const px = p % width;
+    const py = (p - px) / width;
+    if (px > 0) seedExt(p - 1);
+    if (px + 1 < width) seedExt(p + 1);
+    if (py > 0) seedExt(p - width);
+    if (py + 1 < height) seedExt(p + width);
+  }
+
+  let sheetArea = 0;
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  let strokeTotal = 0;
+  let strokePreserved = 0;
+  let contourBarrierSum = 0;
+  let contourCount = 0;
+  let bgBarrierSum = 0;
+  let bgCount = 0;
+  const alphaMask = new Uint8Array(n);
+
+  for (let y = 0; y < height; y += 1) {
+    const ro = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const p = ro + x;
+      const inside = exterior[p] ? 0 : 1;
+      alphaMask[p] = inside ? 255 : 0;
+      const idx = p * 4;
+      const r = origData[idx];
+      const g = origData[idx + 1];
+      const b = origData[idx + 2];
+      const isStroke = lumArr[p] < 142 || rgbSat(r, g, b) > 0.25;
+      if (isStroke) {
+        strokeTotal += 1;
+        if (inside) strokePreserved += 1;
+      }
+      if (inside) {
+        sheetArea += 1;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        // Measure physical edge-barrier energy right along the extracted sheet's outer contour
+        if (
+          x > 1 &&
+          x < width - 2 &&
+          y > 1 &&
+          y < height - 2 &&
+          (exterior[p - 1] || exterior[p + 1] || exterior[p - width] || exterior[p + width])
+        ) {
+          let peak = barrier[p];
+          if (barrier[p - 1] > peak) peak = barrier[p - 1];
+          if (barrier[p + 1] > peak) peak = barrier[p + 1];
+          if (barrier[p - width] > peak) peak = barrier[p - width];
+          if (barrier[p + width] > peak) peak = barrier[p + width];
+          contourBarrierSum += peak;
+          contourCount += 1;
+        }
+      } else if (x > 1 && x < width - 2 && y > 1 && y < height - 2) {
+        bgBarrierSum += barrier[p];
+        bgCount += 1;
+      }
+    }
+  }
+
+  const coverage = sheetArea / n;
+  const bboxW = maxX >= minX ? maxX - minX + 1 : 0;
+  const bboxH = maxY >= minY ? maxY - minY + 1 : 0;
+  const bboxFill = sheetArea / Math.max(1, bboxW * bboxH);
+  const strokeRecall = strokeTotal > 0 ? strokePreserved / strokeTotal : 1;
+  const meanContourBarrier = contourCount > 0 ? contourBarrierSum / contourCount : 0;
+  const meanBgBarrier = bgCount > 0 ? bgBarrierSum / bgCount : 0;
+
+  if (coverage < 0.14 || coverage > 0.935) return null;
+  if (bboxFill < 0.70) return null;
+  if (strokeRecall < 0.93) return null;
+  if (contourCount < Math.min(width, height) * 0.45) return null;
+  if (meanContourBarrier < meanBgBarrier + Math.max(4.0, sensCfg.edgeBarrier * 0.36)) return null;
+
+  return alphaMask;
+}
+
+/**
+ * Tightens soft semi-transparent white-on-white background halos in-place on an RGBA cutout
+ * buffer according to the selected sensitivity level while preserving smooth anti-aliasing
+ * and opaque artwork strokes.
+ */
+export function tightenCutoutAlphaMatte(cutData, origData, width, height, { sensitivity = 'high' } = {}) {
+  const sensCfg = getCutoutSensitivityConfig(sensitivity);
+  const alphaCut = sensCfg.alphaCut;
+  const n = width * height;
+  if (alphaCut <= 24 && sensCfg.haloTrim <= 0) return;
+
+  // Estimate outer border background RGB for safe halo defringing
+  let br = 0;
+  let bg = 0;
+  let bb = 0;
+  let bCnt = 0;
+  for (let x = 0; x < width; x += 1) {
+    for (const y of [0, height - 1]) {
+      const idx = (y * width + x) * 4;
+      br += origData[idx];
+      bg += origData[idx + 1];
+      bb += origData[idx + 2];
+      bCnt += 1;
+    }
+  }
+  for (let y = 1; y < height - 1; y += 1) {
+    for (const x of [0, width - 1]) {
+      const idx = (y * width + x) * 4;
+      br += origData[idx];
+      bg += origData[idx + 1];
+      bb += origData[idx + 2];
+      bCnt += 1;
+    }
+  }
+  const borderR = br / Math.max(1, bCnt);
+  const borderG = bg / Math.max(1, bCnt);
+  const borderB = bb / Math.max(1, bCnt);
+
+  // 1. Smoothly crush faint wispy white-table haze (<= alphaCut -> 0, alphaCut..232 -> 0..255)
+  const rampSpan = Math.max(32, 232 - alphaCut);
+  for (let i = 0; i < n; i += 1) {
+    const aIdx = i * 4 + 3;
+    const a = cutData[aIdx];
+    if (a === 0 || a >= 232) continue;
+    if (a <= alphaCut) {
+      cutData[aIdx] = 0;
+    } else {
+      cutData[aIdx] = Math.min(255, Math.round(((a - alphaCut) / rampSpan) * 255));
+    }
+  }
+
+  // 2. Trim 1–2px of semi-transparent outer white-table fringe matching the outer border
+  if (sensCfg.haloTrim > 0) {
+    const trimTol = sensCfg.colorTol + 6;
+    const toZero = new Uint8Array(n);
+    for (let pass = 0; pass < sensCfg.haloTrim; pass += 1) {
+      toZero.fill(0);
+      let any = false;
+      for (let y = 1; y < height - 1; y += 1) {
+        const ro = y * width;
+        for (let x = 1; x < width - 1; x += 1) {
+          const p = ro + x;
+          const a = cutData[p * 4 + 3];
+          if (a === 0 || a >= 235) continue;
+          const touchesBg =
+            cutData[(p - 1) * 4 + 3] === 0 ||
+            cutData[(p + 1) * 4 + 3] === 0 ||
+            cutData[(p - width) * 4 + 3] === 0 ||
+            cutData[(p + width) * 4 + 3] === 0;
+          if (!touchesBg) continue;
+          const idx = p * 4;
+          const d = rgbDist(origData[idx], origData[idx + 1], origData[idx + 2], borderR, borderG, borderB);
+          if (d <= trimTol) {
+            toZero[p] = 1;
+            any = true;
+          }
+        }
+      }
+      if (!any) break;
+      for (let i = 0; i < n; i += 1) {
+        if (toZero[i]) cutData[i * 4 + 3] = 0;
+      }
+    }
+  }
+}
+
+/**
+ * Compares an AI cutout RGBA buffer against the untouched original photo to:
+ * 1) Preserve clean white-paper-on-white-background cutouts (never falsely reverting them to full-frame),
+ * 2) Recover subtle white-on-white paper sheets when AI under-segments or over-segments, and
+ * 3) Prevent paper-eating/clipping artifacts on full-bleed textured paper drawings.
+ */
+export function analyzeAndHealCutoutBuffers(origData, cutData, width, height, { sensitivity = 'high' } = {}) {
+  const sensCfg = getCutoutSensitivityConfig(sensitivity);
   const n = width * height;
   const marginX = Math.max(2, Math.round(width * 0.035));
   const marginY = Math.max(2, Math.round(height * 0.035));
@@ -1157,6 +1708,7 @@ export function analyzeAndHealCutoutBuffers(origData, cutData, width, height) {
   const bboxH = maxY >= minY ? maxY - minY + 1 : 0;
   const bboxArea = Math.max(1, bboxW * bboxH);
   const bboxFillRatio = keptTotal / bboxArea;
+  const keptCoverage = keptTotal / n;
   const keptPaperFrac = keptPaperCount / Math.max(1, keptTotal);
   const erasedPaperFrac = erasedPaperCount / n;
 
@@ -1237,10 +1789,20 @@ export function analyzeAndHealCutoutBuffers(origData, cutData, width, height) {
       rgbDist(erasedPaperRGB[0], erasedPaperRGB[1], erasedPaperRGB[2], keptPaperRGB[0], keptPaperRGB[1], keptPaperRGB[2]) <= 46
   );
 
+  // Clean isolated white-paper-on-white-background sheet: 1 solid compact region separated cleanly from outer edges
+  const looksLikeCleanIsolatedSheet =
+    significantComponents === 1 &&
+    bboxFillRatio >= 0.78 &&
+    erasedInteriorPaperFrac <= 0.14 &&
+    edgeTouchSides <= 1 &&
+    keptCoverage >= 0.14 &&
+    keptCoverage <= 0.94;
+
   const diagnostics = {
     origBorderPaperFrac,
     nonPaperBorderFrac,
     bboxFillRatio,
+    keptCoverage,
     keptPaperFrac,
     erasedPaperFrac,
     erasedInteriorPaperFrac,
@@ -1248,6 +1810,8 @@ export function analyzeAndHealCutoutBuffers(origData, cutData, width, height) {
     significantComponents,
     edgeTouchSides,
     sameColorPaperOverlap,
+    looksLikeCleanIsolatedSheet,
+    sensitivity: sensCfg.id,
   };
 
   // Case 1: Drawing on white/light paper sitting on a darker/colored table where BiRefNet ate into the paper
@@ -1267,12 +1831,33 @@ export function analyzeAndHealCutoutBuffers(origData, cutData, width, height) {
     }
   }
 
-  // Case 2: Photo is framed directly on a textured paper sheet and BiRefNet clipped or chewed into the paper
+  // Case 1B: White-on-white under-segmentation — AI kept almost the entire white background attached
+  // At High / Ultra sensitivity, run gradient-barrier white-on-white sheet extraction to lift the paper off the white table!
+  if (
+    sensCfg.id !== 'standard' &&
+    origBorderPaperFrac >= 0.5 &&
+    nonPaperBorderFrac < 0.15 &&
+    (keptCoverage >= 0.92 || (edgeTouchSides >= 3 && keptCoverage >= 0.85))
+  ) {
+    const wowRecovered = recoverWhiteOnWhiteSheetAlpha(origData, cutData, width, height, sensCfg);
+    if (wowRecovered) {
+      return {
+        action: 'recovered-sheet',
+        alphaMask: wowRecovered,
+        reason: 'white-on-white-sheet-recovered',
+        isPaperArtwork: true,
+        diagnostics,
+      };
+    }
+  }
+
+  // Case 2: Paper-clipping guard (protects against jagged paper-eating while NEVER reverting a clean white-on-white cutout!)
   const paperClipSignal =
-    (significantComponents >= 2 && erasedPaperFrac >= 0.1) ||
-    (sameColorPaperOverlap && (bboxFillRatio < 0.88 || erasedPaperFrac >= 0.08)) ||
-    (edgeTouchSides >= 1 && erasedPaperFrac >= 0.12) ||
-    (bboxFillRatio < 0.56 && erasedPaperFrac >= 0.16);
+    !looksLikeCleanIsolatedSheet &&
+    ((significantComponents >= 2 && erasedPaperFrac >= 0.08) ||
+      (sameColorPaperOverlap && (bboxFillRatio < 0.80 || erasedInteriorPaperFrac >= 0.14)) ||
+      (edgeTouchSides >= 2 && erasedInteriorPaperFrac >= 0.10) ||
+      (bboxFillRatio < 0.56 && erasedPaperFrac >= 0.16));
 
   if (origBorderPaperFrac >= 0.5 && paperClipSignal) {
     if (nonPaperBorderFrac >= 0.1) {
@@ -1282,6 +1867,18 @@ export function analyzeAndHealCutoutBuffers(origData, cutData, width, height) {
           action: 'recovered-sheet',
           alphaMask: recovered,
           reason: 'paper-sheet-recovered',
+          isPaperArtwork: true,
+          diagnostics,
+        };
+      }
+    } else if (sensCfg.id !== 'standard') {
+      // Before falling back to full-paper on a white border, check if there's a crisp white-paper-on-white-table boundary!
+      const wowRecovered = recoverWhiteOnWhiteSheetAlpha(origData, cutData, width, height, sensCfg);
+      if (wowRecovered) {
+        return {
+          action: 'recovered-sheet',
+          alphaMask: wowRecovered,
+          reason: 'white-on-white-sheet-recovered',
           isPaperArtwork: true,
           diagnostics,
         };
@@ -1296,7 +1893,7 @@ export function analyzeAndHealCutoutBuffers(origData, cutData, width, height) {
     };
   }
 
-  // Case 3: Clean cutout (3D sculpture or clean paper sheet) — still heal spurious enclosed paper holes
+  // Case 3: Clean cutout (3D sculpture or clean isolated white-on-white paper sheet) — heal enclosed holes only
   const { fillMask, filledPixels } = fillSpuriousInteriorHoles(origData, cutData, width, height, borderRGB);
   return {
     action: filledPixels > 0 ? 'holes-filled' : 'keep-cutout',
@@ -1432,16 +2029,225 @@ export async function renderCroppedImagePreview(source, crop, maxEdge = 1400) {
 }
 
 /**
- * Prepares a File, Blob, data URL, or public HTTPS URL for /api/studio-backdrop:
- * - Public HTTPS URLs with no crop/tilt/trim are passed straight through.
- * - Cropped/straightened/trimmed or local images are rendered to <=1600px JPEG Data URI.
+ * Synthesizes a temporary micro-contrast & tint-amplified "AI guide image" in-place on an RGBA
+ * pixel buffer before sending to BiRefNet. Specifically targets white-paper-on-white-background
+ * scenes by expanding subtle highlight-band brightness differences, boosting hairline paper-edge
+ * cast shadows, and amplifying faint warm-vs-cool white tint differences (3x–4x).
+ *
+ * IMPORTANT: Only the returned AI ALPHA MASK is ever applied to the artwork — final RGB pixels
+ * always come strictly from the unmodified original photo!
  */
-export async function prepareImageForBackdropApi(source, maxEdge = 1600, { crop = null, tilt = 0, trim = 0 } = {}) {
+export function enhanceBufferForCutoutGuide(data, width, height, sensitivity = 'high') {
+  const sensCfg = getCutoutSensitivityConfig(sensitivity);
+  if (sensCfg.guideBoost <= 0 || width < 16 || height < 16) {
+    return { boosted: false, isLightBg: false };
+  }
+
+  const n = width * height;
+  const marginX = Math.max(2, Math.round(width * 0.04));
+  const marginY = Math.max(2, Math.round(height * 0.04));
+
+  let borderTotal = 0;
+  let borderLight = 0;
+  let borderLumSum = 0;
+  const lightHist = new Uint32Array(256);
+  let lightCount = 0;
+
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const idx = (row + x) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const lum = rgbLum(r, g, b);
+      const sat = rgbSat(r, g, b);
+      const isBorder = x < marginX || x >= width - marginX || y < marginY || y >= height - marginY;
+      if (isBorder) {
+        borderTotal += 1;
+        borderLumSum += lum;
+        if (isLightPaperPixel(r, g, b)) borderLight += 1;
+      }
+      if (lum >= 135 && sat <= 0.28) {
+        lightHist[Math.min(255, Math.max(0, Math.round(lum)))] += 1;
+        lightCount += 1;
+      }
+    }
+  }
+
+  const borderLum = borderLumSum / Math.max(1, borderTotal);
+  const borderLightFrac = borderLight / Math.max(1, borderTotal);
+  const isLightBg = borderLightFrac >= 0.42 && borderLum >= 152;
+  const boost = isLightBg ? sensCfg.guideBoost : sensCfg.guideBoost * 0.32;
+
+  // Locate the white/light tonal band [whiteLo..whiteHi] so narrow white-on-white differences get stretched
+  let whiteLo = 185;
+  let whiteHi = 250;
+  if (lightCount > 32) {
+    const loTarget = lightCount * 0.08;
+    const hiTarget = lightCount * 0.96;
+    let acc = 0;
+    let foundLo = false;
+    for (let v = 135; v < 256; v += 1) {
+      acc += lightHist[v];
+      if (!foundLo && acc >= loTarget) {
+        whiteLo = clamp(v, 145, 228);
+        foundLo = true;
+      }
+      if (acc >= hiTarget) {
+        whiteHi = clamp(v, whiteLo + 10, 255);
+        break;
+      }
+    }
+  }
+
+  // Fast coarse local luminance grid (~96px on long edge) for unsharp shadow-edge accentuation
+  const gridScale = Math.min(1, 96 / Math.max(width, height));
+  const gw = Math.max(8, Math.round(width * gridScale));
+  const gh = Math.max(8, Math.round(height * gridScale));
+  const gCount = gw * gh;
+  const gLum = new Float32Array(gCount);
+  const gCnt = new Uint32Array(gCount);
+
+  for (let y = 0; y < height; y += 1) {
+    const gy = Math.min(gh - 1, Math.floor((y * gh) / height));
+    const gRow = gy * gw;
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const gx = Math.min(gw - 1, Math.floor((x * gw) / width));
+      const idx = (row + x) * 4;
+      gLum[gRow + gx] += rgbLum(data[idx], data[idx + 1], data[idx + 2]);
+      gCnt[gRow + gx] += 1;
+    }
+  }
+  for (let i = 0; i < gCount; i += 1) {
+    gLum[i] = gCnt[i] > 0 ? gLum[i] / gCnt[i] : 220;
+  }
+
+  // 2 passes of 3x3 box blur on the coarse grid isolates ~20-35px local neighborhood mean
+  const gTmp = new Float32Array(gCount);
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (let gy = 0; gy < gh; gy += 1) {
+      for (let gx = 0; gx < gw; gx += 1) {
+        let s = 0;
+        let c = 0;
+        for (let oy = -1; oy <= 1; oy += 1) {
+          const yy = gy + oy;
+          if (yy < 0 || yy >= gh) continue;
+          const ro = yy * gw;
+          for (let ox = -1; ox <= 1; ox += 1) {
+            const xx = gx + ox;
+            if (xx >= 0 && xx < gw) {
+              s += gLum[ro + xx];
+              c += 1;
+            }
+          }
+        }
+        gTmp[gy * gw + gx] = s / c;
+      }
+    }
+    gLum.set(gTmp);
+  }
+
+  const bandStart = Math.max(110, whiteLo - 22);
+  const bandSpan = Math.max(14, whiteHi - bandStart);
+  const shadowGain = 1 + boost * (isLightBg ? 2.5 : 0.85);
+  const lipGain = 1 + boost * (isLightBg ? 1.45 : 0.55);
+  const tintGain = 1 + boost * (isLightBg ? 3.2 : 0.5);
+
+  for (let y = 0; y < height; y += 1) {
+    const fyFull = clamp(((y + 0.5) / height) * gh - 0.5, 0, gh - 1);
+    const gy0 = Math.floor(fyFull);
+    const gy1 = Math.min(gh - 1, gy0 + 1);
+    const fy = fyFull - gy0;
+    const gRow0 = gy0 * gw;
+    const gRow1 = gy1 * gw;
+    const row = y * width;
+
+    for (let x = 0; x < width; x += 1) {
+      const idx = (row + x) * 4;
+      let r = data[idx];
+      let g = data[idx + 1];
+      let b = data[idx + 2];
+      const lum = rgbLum(r, g, b);
+      const sat = rgbSat(r, g, b);
+
+      const fxFull = clamp(((x + 0.5) / width) * gw - 0.5, 0, gw - 1);
+      const gx0 = Math.floor(fxFull);
+      const gx1 = Math.min(gw - 1, gx0 + 1);
+      const fx = fxFull - gx0;
+
+      const localL =
+        gLum[gRow0 + gx0] * (1 - fx) * (1 - fy) +
+        gLum[gRow0 + gx1] * fx * (1 - fy) +
+        gLum[gRow1 + gx0] * (1 - fx) * fy +
+        gLum[gRow1 + gx1] * fx * fy;
+
+      // 1. Highlight-band tonal expansion on white-on-white scenes
+      let targetLum = lum;
+      if (isLightBg && lum >= bandStart) {
+        const t = clamp((lum - bandStart) / bandSpan, 0, 1);
+        const stretched = 96 + t * 152; // Expands narrow white band across 96..248
+        targetLum = lum + (stretched - lum) * boost;
+      } else if (isLightBg) {
+        // Keep dark strokes strongly dark so foreground inks/crayons stay unmistakable
+        const compressed = (lum / Math.max(1, bandStart)) * 96;
+        targetLum = lum + (compressed - lum) * (boost * 0.7);
+      }
+
+      // 2. Local unsharp shadow & edge-lip accentuation (makes faint 2px paper cast shadows bold)
+      const deltaL = lum - localL;
+      const edgeDelta = deltaL < 0 ? deltaL * (shadowGain - 1) : deltaL * (lipGain - 1);
+      const nextLum = clamp(targetLum + edgeDelta, 0, 255);
+      const lumShift = nextLum - lum;
+
+      r += lumShift;
+      g += lumShift;
+      b += lumShift;
+
+      // 3. Amplify tiny warm-vs-cool chromatic tint differences between white paper & white table
+      if (lum >= 135 && sat <= 0.28) {
+        const avg = (r + g + b) / 3;
+        r = avg + (r - avg) * tintGain;
+        g = avg + (g - avg) * tintGain;
+        b = avg + (b - avg) * tintGain;
+      }
+
+      data[idx] = r < 0 ? 0 : r > 255 ? 255 : Math.round(r);
+      data[idx + 1] = g < 0 ? 0 : g > 255 ? 255 : Math.round(g);
+      data[idx + 2] = b < 0 ? 0 : b > 255 ? 255 : Math.round(b);
+    }
+  }
+
+  return {
+    boosted: true,
+    isLightBg,
+    borderLum: Math.round(borderLum),
+    whiteSpan: Math.round(whiteHi - whiteLo),
+  };
+}
+
+/**
+ * Prepares a File, Blob, data URL, or public HTTPS URL for /api/studio-backdrop:
+ * - At 'standard' sensitivity with no crop/tilt/trim and an HTTPS URL, passes URL through directly.
+ * - At 'high' / 'max' sensitivity, generates a micro-contrast & tint-boosted AI guide JPEG so
+ *   BiRefNet can lock onto faint white-paper-on-white-background edges (while final output always
+ *   renders unmodified RGB pixels from the original photo).
+ */
+export async function prepareImageForBackdropApi(
+  source,
+  maxEdge = 1600,
+  { crop = null, tilt = 0, trim = 0, sensitivity = 'high' } = {}
+) {
+  const sensCfg = getCutoutSensitivityConfig(sensitivity);
   const cleanCrop = normalizeCropRect(crop);
   const hasGeom = Boolean(cleanCrop) || Math.abs(Number(tilt) || 0) > 0.01 || (Number(trim) || 0) > 0;
-  if (!hasGeom && typeof source === 'string' && /^https:\/\//i.test(source.trim())) {
-    return source.trim();
+  const wantsGuideBoost = sensCfg.guideBoost > 0;
+
+  if (!hasGeom && !wantsGuideBoost && typeof source === 'string' && /^https:\/\//i.test(source.trim())) {
+    return { imageUrl: source.trim(), guideBoosted: false };
   }
+
   const img = await loadImageElement(source);
   const c = renderCroppedTransformedCanvas(img, {
     crop: cleanCrop,
@@ -1450,7 +2256,22 @@ export async function prepareImageForBackdropApi(source, maxEdge = 1600, { crop 
     maxEdge,
     fillWhite: true,
   });
-  return c.toDataURL('image/jpeg', 0.9);
+
+  let guideBoosted = false;
+  if (wantsGuideBoost) {
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    const imgData = ctx.getImageData(0, 0, c.width, c.height);
+    const res = enhanceBufferForCutoutGuide(imgData.data, c.width, c.height, sensCfg.id);
+    if (res.boosted) {
+      ctx.putImageData(imgData, 0, 0);
+      guideBoosted = true;
+    }
+  }
+
+  return {
+    imageUrl: c.toDataURL('image/jpeg', 0.92),
+    guideBoosted,
+  };
 }
 
 let cachedPaperGrainCanvas = null;
@@ -2504,6 +3325,8 @@ export async function compositeArtworkOnBackdrop(
     originalSource = null,
     crop = null,
     sourceAlreadyCropped = false,
+    guideBoosted = false,
+    sensitivity = 'high',
     backdrop = 'gallery',
     paperFlatness = 'natural',
     frame = 'none',
@@ -2540,6 +3363,7 @@ export async function compositeArtworkOnBackdrop(
 
   const cfg = getStudioBackdropConfig(backdrop);
   const flatnessId = getPaperFlatnessConfig(paperFlatness).id;
+  const sensCfg = getCutoutSensitivityConfig(sensitivity);
   const frameCfg = getStudioFrameConfig(frame);
   const frameId = frameCfg.id;
 
@@ -2571,6 +3395,23 @@ export async function compositeArtworkOnBackdrop(
     }
 
     if (origWork) {
+      const oCtx = origWork.getContext('2d', { willReadFrequently: true });
+      const oImgData = oCtx.getImageData(0, 0, workW, workH);
+      const oData = oImgData.data;
+
+      // When the AI received a contrast-boosted white-on-white guide image, transfer ONLY its alpha
+      // mask onto the untouched original photo's true RGB so zero guide-boost discoloration leaks through!
+      if (guideBoosted) {
+        const cImgData = wctx.getImageData(0, 0, workW, workH);
+        const cd = cImgData.data;
+        for (let i = 0; i < cd.length; i += 4) {
+          cd[i] = oData[i];
+          cd[i + 1] = oData[i + 1];
+          cd[i + 2] = oData[i + 2];
+        }
+        wctx.putImageData(cImgData, 0, 0);
+      }
+
       const aScale = Math.min(1, 220 / Math.max(workW, workH));
       const aw = Math.max(24, Math.round(workW * aScale));
       const ah = Math.max(24, Math.round(workH * aScale));
@@ -2591,7 +3432,8 @@ export async function compositeArtworkOnBackdrop(
         aoCtx.getImageData(0, 0, aw, ah).data,
         acCtx.getImageData(0, 0, aw, ah).data,
         aw,
-        ah
+        ah,
+        { sensitivity: sensCfg.id }
       );
       isPaperArtwork = Boolean(heal.isPaperArtwork);
 
@@ -2602,30 +3444,40 @@ export async function compositeArtworkOnBackdrop(
         fgCanvas = origWork;
       } else if (heal.action === 'recovered-sheet' && heal.alphaMask) {
         const fullAlpha = upsampleMaskToAlpha(heal.alphaMask, aw, ah, workW, workH, { softRamp: true });
-        const oCtx = origWork.getContext('2d', { willReadFrequently: true });
-        const oImgData = oCtx.getImageData(0, 0, workW, workH);
         for (let i = 0; i < fullAlpha.length; i += 1) {
-          oImgData.data[i * 4 + 3] = fullAlpha[i];
+          oData[i * 4 + 3] = fullAlpha[i];
         }
         oCtx.putImageData(oImgData, 0, 0);
         wctx.clearRect(0, 0, workW, workH);
         wctx.drawImage(origWork, 0, 0);
         paperProtected = true;
-        protectionNote = 'Extracted intact textured paper sheet off table (prevented clipping)';
-      } else if (heal.action === 'holes-filled' && heal.fillMask) {
-        const fullFill = upsampleMaskToAlpha(heal.fillMask, aw, ah, workW, workH, { softRamp: false });
+        protectionNote =
+          heal.reason === 'white-on-white-sheet-recovered'
+            ? `Isolated white paper sheet from white background (${sensCfg.shortLabel} sensitivity)`
+            : 'Extracted intact textured paper sheet off table (prevented clipping)';
+      } else {
         const cImgData = wctx.getImageData(0, 0, workW, workH);
-        const oData = origWork.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, workW, workH).data;
-        for (let i = 0; i < fullFill.length; i += 1) {
-          if (fullFill[i] >= 128) {
-            const p4 = i * 4;
-            cImgData.data[p4] = oData[p4];
-            cImgData.data[p4 + 1] = oData[p4 + 1];
-            cImgData.data[p4 + 2] = oData[p4 + 2];
-            cImgData.data[p4 + 3] = 255;
+        let modified = false;
+        if (heal.action === 'holes-filled' && heal.fillMask) {
+          const fullFill = upsampleMaskToAlpha(heal.fillMask, aw, ah, workW, workH, { softRamp: false });
+          for (let i = 0; i < fullFill.length; i += 1) {
+            if (fullFill[i] >= 128) {
+              const p4 = i * 4;
+              cImgData.data[p4] = oData[p4];
+              cImgData.data[p4 + 1] = oData[p4 + 1];
+              cImgData.data[p4 + 2] = oData[p4 + 2];
+              cImgData.data[p4 + 3] = 255;
+            }
           }
+          modified = true;
         }
-        wctx.putImageData(cImgData, 0, 0);
+        if (sensCfg.alphaCut > 24 || sensCfg.haloTrim > 0) {
+          tightenCutoutAlphaMatte(cImgData.data, oData, workW, workH, { sensitivity: sensCfg.id });
+          modified = true;
+        }
+        if (modified) {
+          wctx.putImageData(cImgData, 0, 0);
+        }
       }
     }
 
@@ -2879,6 +3731,7 @@ export async function compositeArtworkOnBackdrop(
     backdropMode: effectiveMode,
     requestedMode: mode,
     paperFlatness: flatnessId,
+    cutoutSensitivity: sensCfg.id,
     frame: frameId,
     crop: cleanCrop,
     paperProtected,
