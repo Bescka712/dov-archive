@@ -1399,51 +1399,6 @@ function renderTaxonomyView() {
 
   return `
     <section class="taxonomy-section">
-      <div class="taxonomy-key-bar" aria-label="Archival call number key">
-        <div class="taxonomy-key-top">
-          <div class="taxonomy-key-main">
-            <span class="taxonomy-key-badge">Call Key</span>
-            <div class="taxonomy-key-code" aria-label="Example call number ${esc(specimen.call.full)}">
-              <span class="tax-code-prefix">${esc(specimen.call.codePrefix)}</span>
-              <span class="tax-code-chip is-age" title="Age volume (${esc(specimen.call.ageDigit)}00)">${esc(specimen.call.ageDigit)}</span>
-              <span class="tax-code-chip is-subj" title="Subject class (x${esc(specimen.call.subjectCode)})">${esc(specimen.call.subjectCode)}</span>
-              <span class="tax-code-sep">.</span>
-              <span class="tax-code-chip is-date" title="Year &amp; month (YYMM)">${esc(specimen.call.cutter)}</span>
-              <span class="tax-code-sep">-</span>
-              <span class="tax-code-chip is-seq" title="Accession sequence">${esc(specimen.call.seq)}</span>
-            </div>
-            <span class="taxonomy-key-specimen">Specimen · ${esc(specimen.title)}</span>
-          </div>
-          <div class="taxonomy-key-actions">
-            <span class="taxonomy-key-summary">${indexed.length} works · ${activeSubjects.length} themes · ${activeAges.length} ages</span>
-            ${isCurator ? `<button id="open-taxonomy-editor-btn" class="btn btn-sm" type="button">Customize ✎</button>` : ''}
-          </div>
-        </div>
-
-        <div class="taxonomy-key-legend">
-          <span class="taxonomy-key-part">
-            <span class="taxonomy-key-dot is-age" aria-hidden="true"></span>
-            <span class="mono"><strong>${esc(specimen.call.ageDigit)}00</strong></span>
-            <span>Age (${esc(specimen.age.label)})</span>
-          </span>
-          <span class="taxonomy-key-part">
-            <span class="taxonomy-key-dot is-subj" aria-hidden="true"></span>
-            <span class="mono"><strong>x${esc(specimen.call.subjectCode)}</strong></span>
-            <span>Subject (${esc(specimen.call.subjectLabel)})</span>
-          </span>
-          <span class="taxonomy-key-part">
-            <span class="taxonomy-key-dot is-date" aria-hidden="true"></span>
-            <span class="mono"><strong>.${esc(specimen.call.cutter)}</strong></span>
-            <span>Date (YYMM)</span>
-          </span>
-          <span class="taxonomy-key-part">
-            <span class="taxonomy-key-dot is-seq" aria-hidden="true"></span>
-            <span class="mono"><strong>-${esc(specimen.call.seq)}</strong></span>
-            <span>Sequence #</span>
-          </span>
-        </div>
-      </div>
-
       <div class="taxonomy-tables-grid">
         <div class="taxonomy-col">
           <div class="taxonomy-col-head">
@@ -1549,6 +1504,51 @@ function renderTaxonomyView() {
           `
               : ''
           }
+        </div>
+      </div>
+
+      <div class="taxonomy-key-bar" aria-label="Archival call number key">
+        <div class="taxonomy-key-top">
+          <div class="taxonomy-key-main">
+            <span class="taxonomy-key-badge">Call Key</span>
+            <div class="taxonomy-key-code" aria-label="Example call number ${esc(specimen.call.full)}">
+              <span class="tax-code-prefix">${esc(specimen.call.codePrefix)}</span>
+              <span class="tax-code-chip is-age" title="Age volume (${esc(specimen.call.ageDigit)}00)">${esc(specimen.call.ageDigit)}</span>
+              <span class="tax-code-chip is-subj" title="Subject class (x${esc(specimen.call.subjectCode)})">${esc(specimen.call.subjectCode)}</span>
+              <span class="tax-code-sep">.</span>
+              <span class="tax-code-chip is-date" title="Year &amp; month (YYMM)">${esc(specimen.call.cutter)}</span>
+              <span class="tax-code-sep">-</span>
+              <span class="tax-code-chip is-seq" title="Accession sequence">${esc(specimen.call.seq)}</span>
+            </div>
+            <span class="taxonomy-key-specimen">Specimen · ${esc(specimen.title)}</span>
+          </div>
+          <div class="taxonomy-key-actions">
+            <span class="taxonomy-key-summary">${indexed.length} works · ${activeSubjects.length} themes · ${activeAges.length} ages</span>
+            ${isCurator ? `<button id="open-taxonomy-editor-btn" class="btn btn-sm" type="button">Customize ✎</button>` : ''}
+          </div>
+        </div>
+
+        <div class="taxonomy-key-legend">
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-age" aria-hidden="true"></span>
+            <span class="mono"><strong>${esc(specimen.call.ageDigit)}00</strong></span>
+            <span>Age (${esc(specimen.age.label)})</span>
+          </span>
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-subj" aria-hidden="true"></span>
+            <span class="mono"><strong>x${esc(specimen.call.subjectCode)}</strong></span>
+            <span>Subject (${esc(specimen.call.subjectLabel)})</span>
+          </span>
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-date" aria-hidden="true"></span>
+            <span class="mono"><strong>.${esc(specimen.call.cutter)}</strong></span>
+            <span>Date (YYMM)</span>
+          </span>
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-seq" aria-hidden="true"></span>
+            <span class="mono"><strong>-${esc(specimen.call.seq)}</strong></span>
+            <span>Sequence #</span>
+          </span>
         </div>
       </div>
     </section>
