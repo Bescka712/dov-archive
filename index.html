@@ -8,8 +8,13 @@
   <meta property="og:title" content="The Dov Archive — Childhood Artwork Collection" />
   <meta property="og:description" content="An editorial archive of Dov’s drawings, paintings, and collages cataloged by age, theme, and date." />
   <meta property="og:type" content="website" />
-  <meta property="og:image" content="/assets/art_family_garden.jpg" />
+  <meta property="og:image" content="/assets/og-preview.jpg?v=2" />
+  <meta property="og:image:type" content="image/jpeg" />
+  <meta property="og:image:width" content="1024" />
+  <meta property="og:image:height" content="680" />
+  <meta property="og:image:alt" content="The Dov Archive — Original childhood ship drawing" />
   <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="/assets/og-preview.jpg?v=2" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
@@ -276,6 +281,20 @@
   <!-- Plate Lightbox & Catalog Card Modal -->
   <div id="lightbox-overlay" class="overlay is-centered" aria-hidden="true">
     <div id="lightbox-panel" class="lightbox-panel" role="dialog" aria-modal="true" aria-label="Artwork plate inspector"></div>
+  </div>
+
+  <!-- Collector Acquisition Inquiry Modal -->
+  <div id="inquiry-overlay" class="overlay is-centered" aria-hidden="true">
+    <div class="auth-modal inquiry-modal" role="dialog" aria-modal="true" aria-labelledby="inquiry-modal-title">
+      <div class="drawer-header" style="padding: 1.15rem 1.4rem;">
+        <div>
+          <p class="masthead-kicker" style="margin-bottom: 0.15rem;">PRIVATE ACQUISITION</p>
+          <h2 id="inquiry-modal-title" class="drawer-title">Inquire About This Work</h2>
+        </div>
+        <button id="close-inquiry-btn" class="btn btn-ghost" type="button" aria-label="Close inquiry">Close ✕</button>
+      </div>
+      <div id="inquiry-modal-body" style="padding: 1.35rem 1.4rem; display: flex; flex-direction: column; gap: 1rem;"></div>
+    </div>
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

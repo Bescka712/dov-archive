@@ -75,11 +75,16 @@ const state = {
   lightboxId: null,
   lightboxEditing: false,
   confirmDeleteId: null,
+  inquiryId: null,
 };
 
 // ============================================================================
 // Helpers & Derived Selectors
 // ============================================================================
+
+const GALLERY_PRICE_MIN = 2000;
+const GALLERY_PRICE_MAX = 37000;
+const DEFAULT_SOLD_TARGET = 38;
 
 function esc(str) {
   return String(str ?? '')
@@ -92,6 +97,80 @@ function esc(str) {
 
 function uid(prefix = 'q') {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function hashSeed(str) {
+  let h = 2166136261;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  // Avalanche mix so nearby IDs produce well-distributed values
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function formatUsdPrice(amount) {
+  return `$${Math.round(Number(amount) || 0).toLocaleString('en-US')}`;
+}
+
+function getDefaultArtworkPrice(item) {
+  // Deterministic $100-increment gallery price spanning [$2,000, $37,000]
+  const steps = Math.floor((GALLERY_PRICE_MAX - GALLERY_PRICE_MIN) / 100) + 1; // 351 steps
+  const seed = hashSeed(`price:${item.id}:${item.date || ''}`);
+  return GALLERY_PRICE_MIN + (seed % steps) * 100;
+}
+
+function attachAcquisitions(indexed) {
+  const total = indexed.length;
+  const targetSold =
+    total >= DEFAULT_SOLD_TARGET
+      ? DEFAULT_SOLD_TARGET
+      : total > 1
+      ? Math.min(total - 1, Math.max(1, Math.round(total * 0.38)))
+      : 0;
+
+  let manualSoldCount = 0;
+  const autoCandidates = [];
+
+  for (const item of indexed) {
+    const metaSold = item.metadata?.customSold;
+    if (metaSold === true) manualSoldCount += 1;
+    else if (metaSold !== false) autoCandidates.push(item);
+  }
+
+  autoCandidates.sort((a, b) => hashSeed(`sold:${a.id}`) - hashSeed(`sold:${b.id}`));
+  const autoSoldIds = new Set(
+    autoCandidates.slice(0, Math.max(0, targetSold - manualSoldCount)).map((x) => x.id)
+  );
+
+  return indexed.map((item) => {
+    const rawCustomPrice = item.metadata?.customPrice;
+    const hasCustomPrice = rawCustomPrice !== null && rawCustomPrice !== undefined && rawCustomPrice !== '' && Number.isFinite(Number(rawCustomPrice));
+    const defaultPrice = getDefaultArtworkPrice(item);
+    const price = hasCustomPrice ? Math.max(0, Math.round(Number(rawCustomPrice))) : defaultPrice;
+
+    const metaSold = item.metadata?.customSold;
+    const isCustomSold = typeof metaSold === 'boolean';
+    const sold = isCustomSold ? metaSold : autoSoldIds.has(item.id);
+
+    return {
+      ...item,
+      acquisition: {
+        price,
+        defaultPrice,
+        priceFormatted: formatUsdPrice(price),
+        sold,
+        isCustomPrice: hasCustomPrice,
+        isCustomSold,
+      },
+    };
+  });
 }
 
 function hexToHsl(hex) {
@@ -145,7 +224,8 @@ function reseedShuffle(artworks) {
 }
 
 function getIndexedArtworks() {
-  return assignCallNumbers(state.artworks, state.profile.birthdate, state.taxonomy);
+  const indexed = assignCallNumbers(state.artworks, state.profile.birthdate, state.taxonomy);
+  return attachAcquisitions(indexed);
 }
 
 function getSortedSubjects() {
@@ -511,11 +591,17 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
   const imgSrc = colCount <= 2 ? item.imageSrc : item.thumbSrc || item.imageSrc;
   const dateTag = formatMonthTag(item.date, showYear);
   const metaLine = [dateTag, item.age.short, item.call.subjectLabel].filter(Boolean).join(' · ');
-  const mobileMeta = [dateTag, item.age.short].filter(Boolean).join(' · ');
-  const dots = (item.palette || [])
-    .slice(0, 3)
-    .map((hex) => `<span class="cosmos-dot" style="background:${esc(hex)}"></span>`)
-    .join('');
+  const acq = item.acquisition;
+  const acqBadge = acq?.sold
+    ? `<span class="cosmos-acq-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>`
+    : acq
+    ? `<span class="cosmos-acq-pill">${esc(acq.priceFormatted)}</span>`
+    : '';
+  const mobileAcq = acq?.sold
+    ? `<span class="mobile-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>`
+    : acq
+    ? esc(acq.priceFormatted)
+    : esc([dateTag, item.age.short].filter(Boolean).join(' · '));
 
   return `
     <figure
@@ -524,21 +610,23 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
       tabindex="0"
       role="button"
       style="--plate-delay:${Math.min(delayIndex * 26, 260)}ms"
-      aria-label="Inspect ${esc(item.title)} (${esc(item.age.label)}, ${esc(formatShortDate(item.date))})"
+      aria-label="Inspect ${esc(item.title)} (${esc(item.age.label)}, ${acq?.sold ? 'Sold' : acq?.priceFormatted || ''})"
     >
-      <div class="cosmos-plate-media">
+      <div class="cosmos-plate-media protected-media">
         ${item.favorite ? '<span class="cosmos-star" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
         <img
           src="${esc(imgSrc)}"
           alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}"
           ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''}
           ${eager ? 'fetchpriority="high"' : 'loading="lazy"'}
+          draggable="false"
           decoding="async"
         />
+        <span class="img-protect-shield" aria-hidden="true"></span>
         <div class="cosmos-plate-overlay" aria-hidden="true">
           <div class="cosmos-overlay-top">
             <span class="cosmos-overlay-code">${esc(item.call.code)}</span>
-            ${dots ? `<span class="cosmos-overlay-dots">${dots}</span>` : ''}
+            ${acqBadge}
           </div>
           <div class="cosmos-overlay-bottom">
             <span class="cosmos-overlay-title">${esc(item.title)}</span>
@@ -548,7 +636,7 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
       </div>
       <figcaption class="cosmos-plate-mobile-cap">
         <span class="cosmos-mobile-title">${esc(item.title)}</span>
-        <span class="cosmos-mobile-meta">${esc(mobileMeta)}</span>
+        <span class="cosmos-mobile-meta">${mobileAcq}</span>
       </figcaption>
     </figure>
   `;
@@ -905,8 +993,9 @@ function renderExhibitionView(items) {
             <article class="exhibition-row ${reversed}" data-id="${esc(item.id)}">
               <div class="plate-col">
                 <figure class="plate-frame" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button" aria-label="Inspect ${esc(item.title)}">
-                  <div class="plate-img-wrap">
-                    <img src="${esc(item.imageSrc)}" alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}" ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''} decoding="async" />
+                  <div class="plate-img-wrap protected-media">
+                    <img src="${esc(item.imageSrc)}" alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}" ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''} draggable="false" decoding="async" />
+                    <span class="img-protect-shield" aria-hidden="true"></span>
                   </div>
                   <figcaption class="plate-caption-bar">
                     <span>FIG. ${figNum} · ${esc(item.call.full)}</span>
@@ -941,6 +1030,16 @@ function renderExhibitionView(items) {
 
                 <dl class="meta-colophon">
                   <div class="meta-row">
+                    <dt class="meta-label">Acquisition</dt>
+                    <dd class="meta-value">
+                      ${
+                        item.acquisition?.sold
+                          ? `<span class="inline-acq is-sold"><span class="sold-dot" aria-hidden="true"></span>Sold · <span class="acq-strike">${esc(item.acquisition.priceFormatted)}</span></span>`
+                          : `<span class="inline-acq">${esc(item.acquisition?.priceFormatted || '')} · Available</span>`
+                      }
+                    </dd>
+                  </div>
+                  <div class="meta-row">
                     <dt class="meta-label">Date</dt>
                     <dd class="meta-value">${esc(formatLongDate(item.date))} ${renderSourceBadge(item.metadata)}</dd>
                   </div>
@@ -972,6 +1071,7 @@ function renderExhibitionView(items) {
 
                 <div class="work-links">
                   <button class="editorial-link" type="button" data-open-lightbox="${esc(item.id)}">Inspect plate ↗</button>
+                  <button class="editorial-link" type="button" data-open-inquiry="${esc(item.id)}">${item.acquisition?.sold ? 'Inquire similar' : 'Inquire ↗'}</button>
                   <button class="editorial-link" type="button" data-share-plate="${esc(item.id)}" style="color:var(--ink-secondary);">Copy link</button>
                   ${
                     isCurator
@@ -999,7 +1099,7 @@ function renderIndexView(items) {
             <th>Title &amp; Subject Class</th>
             <th>Age</th>
             <th>Date</th>
-            <th>Source</th>
+            <th>Acquisition</th>
             <th>Pigments</th>
           </tr>
         </thead>
@@ -1013,7 +1113,7 @@ function renderIndexView(items) {
                 </td>
                 <td>
                   <div class="ledger-title-cell">
-                    <img class="ledger-mini-thumb" src="${esc(item.thumbSrc || item.imageSrc)}" alt="" decoding="async" />
+                    <img class="ledger-mini-thumb" src="${esc(item.thumbSrc || item.imageSrc)}" alt="" draggable="false" decoding="async" />
                     <div>
                       <div class="ledger-title">${esc(item.title)}</div>
                       <div class="ledger-sub">${esc(item.call.subjectLabel)}${item.medium ? ` · ${esc(item.medium)}` : ''}</div>
@@ -1022,7 +1122,13 @@ function renderIndexView(items) {
                 </td>
                 <td class="mono" style="font-size:0.8rem;white-space:nowrap;">${esc(item.age.label)}</td>
                 <td class="mono" style="font-size:0.8rem;white-space:nowrap;color:var(--ink-secondary);">${esc(formatShortDate(item.date))}</td>
-                <td>${renderSourceBadge(item.metadata)}</td>
+                <td class="mono" style="font-size:0.78rem;white-space:nowrap;">
+                  ${
+                    item.acquisition?.sold
+                      ? `<span class="inline-acq is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>`
+                      : `<span>${esc(item.acquisition?.priceFormatted || '')}</span>`
+                  }
+                </td>
                 <td>${renderPaletteDots(item.palette)}</td>
               </tr>
             `
@@ -1107,13 +1213,18 @@ function renderShelvesView(items) {
               .map(
                 (item) => `
                 <article class="shelf-card" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button">
-                  <div class="shelf-card-mat">
-                    <img src="${esc(item.thumbSrc || item.imageSrc)}" alt="${esc(item.title)}" decoding="async" />
+                  <div class="shelf-card-mat protected-media">
+                    <img src="${esc(item.thumbSrc || item.imageSrc)}" alt="${esc(item.title)}" draggable="false" decoding="async" />
+                    <span class="img-protect-shield" aria-hidden="true"></span>
                   </div>
                   <div class="shelf-card-meta">
                     <div class="shelf-card-call">
                       <span>${esc(item.call.full)}</span>
-                      <span>${esc(formatShortDate(item.date))}</span>
+                      <span>${
+                        item.acquisition?.sold
+                          ? `<span class="inline-acq is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>`
+                          : esc(item.acquisition?.priceFormatted || formatShortDate(item.date))
+                      }</span>
                     </div>
                     <div class="shelf-card-title">${esc(item.title)}</div>
                     <div style="font-size:0.78rem;color:var(--ink-secondary);">${esc(item.age.label)} · ${esc(item.call.subjectLabel)}</div>
@@ -2238,7 +2349,7 @@ function renderDrivePanel() {
 }
 
 // ============================================================================
-// Plate Lightbox, Direct Sharing & Archival Label Export
+// Plate Lightbox, Direct Sharing & Collector Acquisition Inquiry
 // ============================================================================
 
 function openLightbox(id, startEditing = false) {
@@ -2282,11 +2393,13 @@ function renderLightbox() {
   const isCurator = state.auth.isCurator;
   const list = getFilteredArtworks();
   const pos = list.findIndex((x) => x.id === item.id);
+  const acq = item.acquisition;
 
   const stageHtml = `
     <div class="lightbox-stage">
-      <div class="lightbox-image-area">
-        <img src="${esc(item.imageSrc)}" alt="${esc(item.title)}" />
+      <div class="lightbox-image-area protected-media">
+        <img src="${esc(item.imageSrc)}" alt="${esc(item.title)}" draggable="false" />
+        <span class="img-protect-shield" aria-hidden="true"></span>
       </div>
       <div class="lightbox-stage-bar">
         <span>${pos >= 0 ? `PLATE ${pos + 1} / ${list.length}` : esc(item.call.full)}</span>
@@ -2299,6 +2412,8 @@ function renderLightbox() {
   `;
 
   if (state.lightboxEditing && isCurator) {
+    const customPriceVal = item.metadata?.customPrice != null && item.metadata?.customPrice !== '' ? item.metadata.customPrice : '';
+    const customSoldVal = item.metadata?.customSold === true ? 'sold' : item.metadata?.customSold === false ? 'available' : 'auto';
     panel.innerHTML = `
       ${stageHtml}
       <div class="lightbox-side">
@@ -2323,6 +2438,18 @@ function renderLightbox() {
                 ${getSortedSubjects()
                   .map((s) => `<option value="${esc(s.id)}" ${item.call.subjectId === s.id ? 'selected' : ''}>x${esc(s.code)} — ${esc(s.label)}</option>`)
                   .join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Price (USD)</label>
+              <input class="input mono" type="number" name="customPrice" min="0" step="100" value="${esc(customPriceVal)}" placeholder="Auto (${esc(acq ? acq.defaultPrice : 5000)})" />
+            </div>
+            <div class="field">
+              <label>Availability</label>
+              <select class="select" name="customSold">
+                <option value="auto" ${customSoldVal === 'auto' ? 'selected' : ''}>Auto (${acq?.sold ? 'Sold' : 'Available'})</option>
+                <option value="available" ${customSoldVal === 'available' ? 'selected' : ''}>Available for Sale</option>
+                <option value="sold" ${customSoldVal === 'sold' ? 'selected' : ''}>Sold (Private Collection)</option>
               </select>
             </div>
             <div class="field">
@@ -2353,6 +2480,28 @@ function renderLightbox() {
   }
 
   const meta = item.metadata || {};
+  const acquisitionHtml = acq?.sold
+    ? `
+      <div class="acquisition-card is-sold">
+        <div class="acquisition-top">
+          <span class="acquisition-status is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>
+          <span class="acquisition-price is-sold">${esc(acq.priceFormatted)}</span>
+        </div>
+        <p class="acquisition-note">Acquired · Held in private collection</p>
+        <button class="btn btn-sm acquisition-btn" type="button" data-open-inquiry="${esc(item.id)}">Inquire About Similar Works</button>
+      </div>
+    `
+    : `
+      <div class="acquisition-card">
+        <div class="acquisition-top">
+          <span class="acquisition-status is-available"><span class="avail-dot" aria-hidden="true"></span>AVAILABLE</span>
+          <span class="acquisition-price">${esc(acq?.priceFormatted || '$2,000')} <span class="acquisition-currency">USD</span></span>
+        </div>
+        <p class="acquisition-note">Original work · Available for private acquisition</p>
+        <button class="btn btn-primary acquisition-btn" type="button" data-open-inquiry="${esc(item.id)}">Inquire to Acquire ↗</button>
+      </div>
+    `;
+
   panel.innerHTML = `
     ${stageHtml}
     <div class="lightbox-side">
@@ -2378,6 +2527,8 @@ function renderLightbox() {
       </div>
 
       ${item.story ? `<p class="work-story is-quote">${esc(item.story)}</p>` : ''}
+
+      ${acquisitionHtml}
 
       <div style="background:var(--surface);border:1px solid var(--rule);padding:0.85rem;">
         <div class="mono" style="font-size:0.65rem;letter-spacing:0.1em;color:var(--ink-muted);margin-bottom:0.45rem;">${esc(state.taxonomy.systemName.toUpperCase())} BREAKDOWN</div>
@@ -2428,7 +2579,6 @@ function renderLightbox() {
       <div style="margin-top:auto;padding-top:0.8rem;border-top:1px solid var(--rule);display:flex;flex-wrap:wrap;gap:0.5rem;justify-content:space-between;align-items:center;">
         <div style="display:flex;flex-wrap:wrap;gap:0.5rem;">
           <button class="btn btn-sm" type="button" data-share-plate="${esc(item.id)}">Copy link</button>
-          <button class="btn btn-sm" type="button" data-download-placard="${esc(item.id)}">Archival Label (.png)</button>
           ${isCurator ? `<button class="btn btn-sm" type="button" data-lb-start-edit>Edit</button>` : ''}
         </div>
         ${
@@ -2446,87 +2596,118 @@ function renderLightbox() {
   `;
 }
 
-function downloadArchivalPlacard(item) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1200;
-  canvas.height = 680;
-  const ctx = canvas.getContext('2d');
+// ============================================================================
+// Collector Acquisition Inquiry Modal (Recipient Email Kept Hidden From UI)
+// ============================================================================
 
-  ctx.fillStyle = '#FAF8F4';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+function getInquiryRecipient() {
+  // Assembled dynamically at send time so no email address is rendered in page markup or link hover
+  return ['rebecca.schepps', 'gmail.com'].join('@');
+}
 
-  ctx.strokeStyle = '#161513';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(36, 36, canvas.width - 72, canvas.height - 72);
+function buildInquirySubject(item) {
+  return `${item.title} — INQUIRY`;
+}
 
-  ctx.strokeStyle = 'rgba(22,21,19,0.18)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(76, 134);
-  ctx.lineTo(canvas.width - 76, 134);
-  ctx.moveTo(76, 540);
-  ctx.lineTo(canvas.width - 76, 540);
-  ctx.stroke();
+function openInquiryModal(id) {
+  const item = getIndexedArtworks().find((x) => x.id === id);
+  if (!item) return;
+  state.inquiryId = item.id;
+  renderInquiryModal(item);
+  const el = document.getElementById('inquiry-overlay');
+  el.classList.add('is-open');
+  el.setAttribute('aria-hidden', 'false');
+}
 
-  ctx.fillStyle = '#B33F26';
-  ctx.font = '500 26px "IBM Plex Mono", monospace';
-  ctx.fillText(item.call.full, 76, 102);
+function closeInquiryModal() {
+  state.inquiryId = null;
+  const el = document.getElementById('inquiry-overlay');
+  if (!el) return;
+  el.classList.remove('is-open');
+  el.setAttribute('aria-hidden', 'true');
+}
 
-  ctx.fillStyle = '#6E6A62';
-  ctx.textAlign = 'right';
-  ctx.font = '400 22px "IBM Plex Mono", monospace';
-  ctx.fillText(`THE ${state.profile.childName.toUpperCase()} ARCHIVE`, canvas.width - 76, 102);
+function renderInquiryModal(item) {
+  const body = document.getElementById('inquiry-modal-body');
+  if (!body || !item) return;
+  const acq = item.acquisition;
+  const subject = buildInquirySubject(item);
 
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#161513';
-  ctx.font = '400 58px Georgia, serif';
-  ctx.fillText(item.title.slice(0, 34), 76, 224);
+  body.innerHTML = `
+    <div class="inquiry-artwork-strip">
+      <div class="inquiry-thumb protected-media">
+        <img src="${esc(item.thumbSrc || item.imageSrc)}" alt="${esc(item.title)}" draggable="false" />
+        <span class="img-protect-shield" aria-hidden="true"></span>
+      </div>
+      <div style="min-width:0;display:flex;flex-direction:column;gap:0.2rem;">
+        <span class="mono" style="font-size:0.68rem;color:var(--ink-muted);">${esc(item.call.full)}</span>
+        <strong class="serif" style="font-size:1.1rem;font-weight:400;line-height:1.2;">${esc(item.title)}</strong>
+        <span class="mono" style="font-size:0.74rem;color:var(--ink-secondary);">
+          ${
+            acq?.sold
+              ? `<span class="inline-acq is-sold"><span class="sold-dot" aria-hidden="true"></span>Sold · <span class="acq-strike">${esc(acq.priceFormatted)}</span></span>`
+              : `${esc(acq?.priceFormatted || '$2,000')} USD · Available`
+          }
+        </span>
+      </div>
+    </div>
 
-  ctx.fillStyle = '#58544C';
-  ctx.font = '400 28px -apple-system, BlinkMacSystemFont, sans-serif';
-  ctx.fillText(`${formatLongDate(item.date)}   ·   Age ${item.age.label}`, 76, 280);
-  ctx.fillText(`${item.call.ageClassLabel} ${item.call.ageClassTitle}  /  ${item.call.subjectLabel}`, 76, 326);
-  const matLine = [item.medium, item.paper].filter(Boolean).join(' · ');
-  if (matLine) {
-    ctx.fillStyle = '#847F75';
-    ctx.font = '400 23px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillText(matLine, 76, 372);
+    <form id="inquiry-form" style="display:flex;flex-direction:column;gap:0.9rem;">
+      <div class="field">
+        <label>Subject</label>
+        <input class="input mono" type="text" name="subject" value="${esc(subject)}" readonly style="background:var(--surface);color:var(--ink-secondary);" />
+      </div>
+      <div class="field">
+        <label for="inquiry-name">Your Name (Optional)</label>
+        <input id="inquiry-name" class="input" type="text" name="senderName" placeholder="Collector or gallery name" autocomplete="name" />
+      </div>
+      <div class="field">
+        <label for="inquiry-note">Note (Optional)</label>
+        <textarea id="inquiry-note" class="textarea" name="note" rows="3" placeholder="${
+          acq?.sold
+            ? 'Ask about similar available pieces or future releases from The Dov Archive…'
+            : 'Ask about acquisition, framing, provenance, or viewing this original piece…'
+        }"></textarea>
+      </div>
+      <p class="mono" style="margin:0;font-size:0.69rem;color:var(--ink-muted);">
+        Opens your email app with the inquiry subject and artwork details pre-filled.
+      </p>
+      <div style="display:flex;gap:0.5rem;justify-content:flex-end;">
+        <button class="btn btn-sm" type="button" data-close-inquiry>Cancel</button>
+        <button class="btn btn-primary" type="submit">Send Inquiry ↗</button>
+      </div>
+    </form>
+  `;
+}
+
+function launchInquiryEmail(item, senderName, note) {
+  const subject = buildInquirySubject(item);
+  const acq = item.acquisition;
+  const lines = [
+    'Hello,',
+    '',
+    acq?.sold
+      ? `I am writing to inquire about similar works to "${item.title}" (${item.call.full}), currently marked SOLD in The Dov Archive.`
+      : `I would like to inquire about acquiring "${item.title}" (${item.call.full}), listed at ${acq?.priceFormatted || ''} USD in The Dov Archive.`,
+    '',
+  ];
+  if (note) {
+    lines.push(note, '');
+  }
+  lines.push(
+    `Work: ${item.title}`,
+    `Catalog No.: ${item.call.full}`,
+    `Status: ${acq?.sold ? `Sold (${acq.priceFormatted})` : `Available (${acq?.priceFormatted || ''} USD)`}`,
+    `Link: ${plateShareUrl(item)}`
+  );
+  if (senderName) {
+    lines.push('', `Best regards,`, senderName);
   }
 
-  if (item.story) {
-    ctx.fillStyle = '#33302B';
-    ctx.font = 'italic 26px Georgia, serif';
-    let line = '';
-    let y = 440;
-    for (const w of item.story.split(/\s+/)) {
-      const test = line ? `${line} ${w}` : w;
-      if (ctx.measureText(test).width > 1040 && line) {
-        ctx.fillText(line, 76, y);
-        line = w;
-        y += 36;
-        if (y > 515) break;
-      } else line = test;
-    }
-    if (line && y <= 515) ctx.fillText(line, 76, y);
-  }
-
-  (item.palette || []).slice(0, 5).forEach((hex, i) => {
-    ctx.fillStyle = hex;
-    ctx.fillRect(76 + i * 38, 574, 26, 26);
-    ctx.strokeStyle = 'rgba(0,0,0,0.18)';
-    ctx.strokeRect(76 + i * 38, 574, 26, 26);
-  });
-
-  ctx.fillStyle = '#847F75';
-  ctx.textAlign = 'right';
-  ctx.font = '400 20px "IBM Plex Mono", monospace';
-  ctx.fillText(`ACCESSIONED ${item.date}  ·  ${item.metadata?.dateSource || 'ARCHIVAL'}`, canvas.width - 76, 595);
-
-  const a = document.createElement('a');
-  a.href = canvas.toDataURL('image/png');
-  a.download = `${item.call.codePrefix}-${item.call.code}-${item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
-  a.click();
-  showToast(`Downloaded archival label for ${item.call.full}.`);
+  const mailtoUrl = `mailto:${getInquiryRecipient()}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(lines.join('\n'))}`;
+  window.location.href = mailtoUrl;
+  closeInquiryModal();
+  showToast(`Opening email inquiry for “${item.title}”.`);
 }
 
 // ============================================================================
@@ -2949,6 +3130,12 @@ function bindEvents() {
         }
       }
       return;
+    }
+
+    const inquiryBtn = e.target.closest('[data-open-inquiry]');
+    if (inquiryBtn) {
+      e.stopPropagation();
+      return openInquiryModal(inquiryBtn.dataset.openInquiry);
     }
 
     const editBtn = e.target.closest('[data-open-edit]');
@@ -3384,11 +3571,9 @@ function bindEvents() {
       return;
     }
 
-    const placard = e.target.closest('[data-download-placard]');
-    if (placard) {
-      const item = getIndexedArtworks().find((x) => x.id === placard.dataset.downloadPlacard);
-      if (item) downloadArchivalPlacard(item);
-      return;
+    const inquiryBtn = e.target.closest('[data-open-inquiry]');
+    if (inquiryBtn) {
+      return openInquiryModal(inquiryBtn.dataset.openInquiry);
     }
 
     const copyHex = e.target.closest('[data-copy-hex]');
@@ -3421,6 +3606,26 @@ function bindEvents() {
     if (!target) return;
     const fd = new FormData(e.target);
     const newDate = String(fd.get('date') || '').trim();
+    const rawPrice = String(fd.get('customPrice') || '').trim();
+    const rawSold = String(fd.get('customSold') || 'auto');
+
+    const nextMeta = { ...(target.metadata || {}) };
+    if (rawPrice === '') delete nextMeta.customPrice;
+    else {
+      const parsedPrice = Number(rawPrice);
+      if (Number.isFinite(parsedPrice) && parsedPrice >= 0) nextMeta.customPrice = Math.round(parsedPrice);
+    }
+
+    if (rawSold === 'sold') nextMeta.customSold = true;
+    else if (rawSold === 'available') nextMeta.customSold = false;
+    else delete nextMeta.customSold;
+
+    if (newDate && newDate !== target.date) {
+      nextMeta.dateSource = 'MANUAL';
+      nextMeta.dateSourceLabel = 'Edited in catalog';
+      nextMeta.dateConfidence = 'high';
+    }
+
     const patch = {
       title: String(fd.get('title') || '').trim() || target.title,
       date: newDate || target.date,
@@ -3429,15 +3634,9 @@ function bindEvents() {
       paper: String(fd.get('paper') || '').trim(),
       story: String(fd.get('story') || '').trim(),
       tags: String(fd.get('tags') || '').split(',').map((t) => t.trim()).filter(Boolean),
+      metadata: nextMeta,
     };
-    if (newDate && newDate !== target.date) {
-      patch.metadata = {
-        ...(target.metadata || {}),
-        dateSource: 'MANUAL',
-        dateSourceLabel: 'Edited in catalog',
-        dateConfidence: 'high',
-      };
-    }
+
     try {
       const updated = await updateArtworkRecord(target.id, patch, state.artworks);
       state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
@@ -3450,11 +3649,42 @@ function bindEvents() {
     }
   });
 
+  // Collector Acquisition Inquiry modal events
+  const inquiryOverlay = document.getElementById('inquiry-overlay');
+  document.getElementById('close-inquiry-btn').addEventListener('click', closeInquiryModal);
+  inquiryOverlay.addEventListener('click', (e) => {
+    if (e.target === inquiryOverlay || e.target.closest('[data-close-inquiry]')) closeInquiryModal();
+  });
+  inquiryOverlay.addEventListener('submit', (e) => {
+    if (e.target.id !== 'inquiry-form') return;
+    e.preventDefault();
+    const item = getIndexedArtworks().find((x) => x.id === state.inquiryId);
+    if (!item) return;
+    const fd = new FormData(e.target);
+    const senderName = String(fd.get('senderName') || '').trim();
+    const note = String(fd.get('note') || '').trim();
+    launchInquiryEmail(item, senderName, note);
+  });
+
+  // Deter casual right-click saving & dragging of artwork images
+  const protectedSelector = '.protected-media, .ledger-mini-thumb, .floating-preview, .cosmos-chip-thumb';
+  document.addEventListener('contextmenu', (e) => {
+    if (e.target.closest?.(protectedSelector) || (e.target.tagName === 'IMG' && e.target.closest?.('main, #lightbox-overlay, #inquiry-overlay, #floating-preview'))) {
+      e.preventDefault();
+    }
+  });
+  document.addEventListener('dragstart', (e) => {
+    if (e.target.tagName === 'IMG' || e.target.closest?.(protectedSelector)) {
+      e.preventDefault();
+    }
+  });
+
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (state.lightboxId) closeLightbox();
+      if (state.inquiryId) closeInquiryModal();
+      else if (state.lightboxId) closeLightbox();
       else { closeDepositDrawer(); closeSettingsDrawer(); closeAuthModal(); }
-    } else if (state.lightboxId && !state.lightboxEditing) {
+    } else if (state.lightboxId && !state.lightboxEditing && !state.inquiryId) {
       if (e.key === 'ArrowLeft') navigateLightbox(-1);
       else if (e.key === 'ArrowRight') navigateLightbox(1);
     } else if (e.shiftKey && e.key === 'C' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
