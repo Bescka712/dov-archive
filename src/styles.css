@@ -530,8 +530,9 @@ button {
   }
 }
 
-/* Full-bleed Homepage (Exhibition): keep clean blank top header, hide bulky masthead/filter bar,
-   and float translucent frosted-glass controls over the sweeping artwork canvas */
+/* Homepage (Exhibition): keep clean blank top header, show a slim ~95px horizontal intro strip
+   (big The Dov Archive on left, bio on right) that scrolls away cleanly, then float translucent
+   frosted-glass Cosmos controls over the sweeping artwork canvas */
 body[data-view='exhibition'] .site-header {
   background: color-mix(in srgb, var(--bg) 96%, transparent);
 }
@@ -540,14 +541,71 @@ body[data-view='exhibition'] .header-inner {
   min-height: 3.35rem;
 }
 
-body[data-view='exhibition'] .masthead,
 body[data-view='exhibition'] #filter-bar {
   display: none;
 }
 
+body[data-view='exhibition'] .masthead {
+  padding: 1rem 0 0.75rem;
+  border-bottom: none;
+}
+
+body[data-view='exhibition'] .masthead .container,
 body[data-view='exhibition'] #app-view-container {
   max-width: 1620px;
   padding: 0 clamp(1rem, 2.3vw, 2.5rem);
+}
+
+body[data-view='exhibition'] #masthead-curator-cta,
+body[data-view='exhibition'] #masthead-visitor-cta {
+  display: none;
+}
+
+body[data-view='exhibition'] .masthead-copy {
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.85rem 3rem;
+}
+
+body[data-view='exhibition'] .masthead-identity {
+  flex-shrink: 0;
+}
+
+body[data-view='exhibition'] .masthead-kicker {
+  margin: 0 0 0.28rem;
+  font-size: 0.68rem;
+}
+
+body[data-view='exhibition'] .masthead-title {
+  font-size: clamp(2rem, 3.6vw, 3.05rem);
+  line-height: 1.02;
+}
+
+body[data-view='exhibition'] .masthead-subtitle {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.48;
+  max-width: 52ch;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 820px) {
+  body[data-view='exhibition'] .masthead {
+    padding: 0.85rem 0 0.45rem;
+  }
+
+  body[data-view='exhibition'] .masthead-copy {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.45rem;
+  }
+
+  body[data-view='exhibition'] .masthead-subtitle {
+    max-width: 100%;
+    font-size: 0.83rem;
+  }
 }
 
 /* ==========================================================================
