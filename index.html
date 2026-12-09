@@ -101,6 +101,20 @@
     </section>
 
     <div id="app-view-container" class="container app-view-container">
+      <div id="cosmos-dock" class="cosmos-float-dock" hidden>
+        <div class="cosmos-dock-row">
+          <div id="cosmos-dock-views" class="cosmos-pill-group is-glass" role="group" aria-label="Homepage view"></div>
+          <label class="cosmos-search-pill is-glass" aria-label="Search artworks">
+            <svg class="cosmos-search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.8" />
+              <line x1="10.7" y1="10.7" x2="14" y2="14" stroke-linecap="round" />
+            </svg>
+            <input id="cosmos-search-input" class="cosmos-search-input" type="search" placeholder="Search works…" />
+          </label>
+          <div id="cosmos-dock-sort" class="cosmos-pill-group is-glass" role="group" aria-label="Sort artworks"></div>
+        </div>
+        <div id="cosmos-dock-sub" class="cosmos-dock-sub"></div>
+      </div>
       <div id="app-view"></div>
     </div>
   </main>

@@ -680,36 +680,188 @@ function renderBalancedMasonry(items, { mode = 'timeline', showYear = false, eag
   `;
 }
 
-function renderExhibitionToolbar(items, timelineYears = []) {
+function getOrderedTimelineYears(items) {
+  const yearSet = new Set();
+  for (const item of items) yearSet.add(item.date?.slice(0, 4) || 'Undated');
+  const ascendingYears = state.sortBy === 'date-asc' || state.sortBy === 'call-asc';
+  return [...yearSet].sort((a, b) => {
+    if (a === 'Undated') return 1;
+    if (b === 'Undated') return -1;
+    return ascendingYears ? a.localeCompare(b) : b.localeCompare(a);
+  });
+}
+
+function renderCosmosDock(items, timelineYears = []) {
+  const dock = document.getElementById('cosmos-dock');
+  if (!dock) return;
+
+  const shouldShow =
+    state.view === 'exhibition' && !state.loading && !state.loadError && state.artworks.length > 0;
+  dock.hidden = !shouldShow;
+  if (!shouldShow) return;
+
   const layout = state.exhibitionLayout;
   const sort = state.sortBy;
   const allIndexed = getIndexedArtworks();
 
-  // Build Cosmos-style subject thumbnail chips from full catalog so choosing one keeps sibling chips visible
+  // Keep search input value/placeholder synced without interrupting active typing
+  const searchEl = document.getElementById('cosmos-search-input');
+  if (searchEl) {
+    const yearsAll = allIndexed.map((x) => x.date?.slice(0, 4)).filter(Boolean).sort();
+    const span =
+      yearsAll.length && yearsAll[0] !== yearsAll[yearsAll.length - 1]
+        ? `${yearsAll[0]}–${yearsAll[yearsAll.length - 1]}`
+        : yearsAll[0] || '';
+    searchEl.placeholder = span
+      ? `Search ${allIndexed.length} works (${span})…`
+      : `Search ${allIndexed.length} works…`;
+    if (document.activeElement !== searchEl && searchEl.value !== state.search) {
+      searchEl.value = state.search;
+    }
+  }
+
+  document.getElementById('cosmos-dock-views').innerHTML = `
+    <button
+      id="layout-timeline-btn"
+      type="button"
+      data-exhibition-layout="timeline"
+      class="cosmos-pill-btn ${layout === 'timeline' ? 'is-active' : ''}"
+      aria-pressed="${layout === 'timeline'}"
+    >
+      <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+        <line x1="2.5" y1="1.5" x2="2.5" y2="12.5" />
+        <circle cx="2.5" cy="3.5" r="1.4" fill="currentColor" stroke="none" />
+        <circle cx="2.5" cy="10" r="1.4" fill="currentColor" stroke="none" />
+        <rect x="6" y="1.5" width="7" height="4.2" rx="0.6" />
+        <rect x="6" y="8" width="7" height="4.2" rx="0.6" />
+      </svg>
+      <span>Timeline</span>
+    </button>
+    <button
+      id="layout-canvas-btn"
+      type="button"
+      data-exhibition-layout="canvas"
+      class="cosmos-pill-btn ${layout === 'canvas' ? 'is-active' : ''}"
+      aria-pressed="${layout === 'canvas'}"
+    >
+      <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+        <rect x="1" y="1" width="3.3" height="6.5" rx="0.5" />
+        <rect x="5.4" y="1" width="3.3" height="4" rx="0.5" />
+        <rect x="9.7" y="1" width="3.3" height="7.5" rx="0.5" />
+        <rect x="1" y="9" width="3.3" height="4" rx="0.5" />
+        <rect x="5.4" y="6.5" width="3.3" height="6.5" rx="0.5" />
+        <rect x="9.7" y="10" width="3.3" height="3" rx="0.5" />
+      </svg>
+      <span>Canvas</span>
+    </button>
+    <button
+      id="layout-editorial-btn"
+      type="button"
+      data-exhibition-layout="editorial"
+      class="cosmos-pill-btn ${layout === 'editorial' ? 'is-active' : ''}"
+      aria-pressed="${layout === 'editorial'}"
+    >
+      <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+        <rect x="1" y="1.5" width="6.2" height="5" rx="0.5" />
+        <line x1="9" y1="2.7" x2="13" y2="2.7" />
+        <line x1="9" y1="5.2" x2="12.2" y2="5.2" />
+        <rect x="6.8" y="8" width="6.2" height="4.5" rx="0.5" />
+        <line x1="1" y1="9.2" x2="5" y2="9.2" />
+        <line x1="1" y1="11.5" x2="4.2" y2="11.5" />
+      </svg>
+      <span>Editorial</span>
+    </button>
+  `;
+
+  document.getElementById('cosmos-dock-sort').innerHTML = `
+    <button
+      type="button"
+      data-quick-sort="date-desc"
+      class="cosmos-pill-btn ${sort === 'date-desc' ? 'is-active' : ''}"
+      aria-pressed="${sort === 'date-desc'}"
+    >Newest</button>
+    <button
+      type="button"
+      data-quick-sort="date-asc"
+      class="cosmos-pill-btn ${sort === 'date-asc' ? 'is-active' : ''}"
+      aria-pressed="${sort === 'date-asc'}"
+    >Oldest</button>
+    <button
+      type="button"
+      data-quick-sort="color"
+      class="cosmos-pill-btn ${sort === 'color' ? 'is-active' : ''}"
+      aria-pressed="${sort === 'color'}"
+      title="Arrange artworks across the pigment color spectrum"
+    >
+      <span class="color-wheel-dots" aria-hidden="true">
+        <span style="background:#d85c3f"></span>
+        <span style="background:#e7bd48"></span>
+        <span style="background:#3675a4"></span>
+      </span>
+      <span>Color</span>
+    </button>
+    <button
+      type="button"
+      data-quick-sort="random"
+      class="cosmos-pill-btn ${sort === 'random' ? 'is-active' : ''}"
+      aria-pressed="${sort === 'random'}"
+      title="Shuffle artworks — click again for a new arrangement"
+    >
+      <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+        <path d="M1.5 4h2.2c1.2 0 1.8.8 2.6 2l1.4 2c.8 1.2 1.4 2 2.6 2h2.2" />
+        <path d="M10.8 8.3 12.5 10l-1.7 1.7" />
+        <path d="M1.5 10h2.2c1.2 0 1.8-.8 2.6-2l1.4-2c.8-1.2 1.4-2 2.6-2h2.2" />
+        <path d="M10.8 2.3 12.5 4l-1.7 1.7" />
+      </svg>
+      <span>Shuffle</span>
+    </button>
+  `;
+
+  // Visual subject thumbnail chips + compact Age selector pill
   const subjectRep = new Map();
   const subjectCounts = new Map();
+  const ageCounts = new Map();
+  let favCount = 0;
   for (const it of allIndexed) {
     const sid = it.call.subjectId;
     subjectCounts.set(sid, (subjectCounts.get(sid) || 0) + 1);
     if (!subjectRep.has(sid) || it.favorite) {
       subjectRep.set(sid, it.thumbSrc || it.imageSrc);
     }
+    ageCounts.set(it.ageClass.code, (ageCounts.get(it.ageClass.code) || 0) + 1);
+    if (it.favorite) favCount += 1;
   }
 
   const activeSubjects = getSortedSubjects().filter((s) => (subjectCounts.get(s.id) || 0) > 0);
-  const showSubjectChips = activeSubjects.length >= 2;
+  const activeAges = state.taxonomy.ageClasses.filter((c) => (ageCounts.get(c.code) || 0) > 0);
   const hasActiveFilters = state.filterAge !== 'all' || state.filterSubject !== 'all' || state.search.trim() !== '';
 
-  const subjectChipsHtml = showSubjectChips
-    ? `
-      <div class="cosmos-chip-strip" role="group" aria-label="Filter by theme">
+  const ageSelectHtml =
+    activeAges.length >= 2 || favCount > 0
+      ? `
+        <select id="cosmos-age-select" class="cosmos-chip cosmos-age-select ${state.filterAge !== 'all' ? 'is-active' : ''}" aria-label="Filter by age volume">
+          <option value="all" ${state.filterAge === 'all' ? 'selected' : ''}>All ages</option>
+          ${activeAges
+            .map(
+              (c) =>
+                `<option value="${c.code}" ${String(state.filterAge) === String(c.code) ? 'selected' : ''}>${esc(c.range)} (${ageCounts.get(c.code)})</option>`
+            )
+            .join('')}
+          ${favCount > 0 ? `<option value="favorites" ${state.filterAge === 'favorites' ? 'selected' : ''}>★ Highlights (${favCount})</option>` : ''}
+        </select>
+      `
+      : '';
+
+  const subjectChipsHtml =
+    activeSubjects.length >= 2
+      ? `
         <button
           type="button"
-          class="cosmos-chip ${state.filterSubject === 'all' ? 'is-active' : ''}"
+          class="cosmos-chip ${state.filterSubject === 'all' && state.filterAge === 'all' ? 'is-active' : ''}"
           data-quick-subject="all"
           aria-pressed="${state.filterSubject === 'all'}"
         >
-          <span>All works</span>
+          <span>All</span>
           <span class="cosmos-chip-count">${allIndexed.length}</span>
         </button>
         ${activeSubjects
@@ -724,144 +876,36 @@ function renderExhibitionToolbar(items, timelineYears = []) {
                 data-quick-subject="${esc(s.id)}"
                 aria-pressed="${active}"
               >
-                ${thumb ? `<img class="cosmos-chip-thumb" src="${esc(thumb)}" alt="" decoding="async" />` : ''}
+                ${thumb ? `<img class="cosmos-chip-thumb" src="${esc(thumb)}" alt="" draggable="false" decoding="async" />` : ''}
                 <span>${esc(s.label)}</span>
                 <span class="cosmos-chip-count">${cnt}</span>
               </button>
             `;
           })
           .join('')}
-        ${
-          hasActiveFilters
-            ? `<button id="reset-filters-btn" type="button" class="cosmos-chip cosmos-chip-reset">Reset ✕</button>`
-            : ''
-        }
-      </div>
-    `
-    : '';
+      `
+      : '';
 
   const yearJumpHtml =
     layout === 'timeline' && timelineYears.length >= 2
       ? `
         <div class="timeline-inline-jumps" role="navigation" aria-label="Jump to year">
-          <span class="cosmos-deck-label">JUMP</span>
           ${timelineYears
-            .map(
-              (yr) =>
-                `<button type="button" class="timeline-jump-pill" data-jump-year="${esc(yr)}">${esc(yr)}</button>`
-            )
+            .map((yr) => `<button type="button" class="timeline-jump-pill" data-jump-year="${esc(yr)}">${esc(yr)}</button>`)
             .join('')}
         </div>
       `
       : '';
 
-  return `
-    <div class="gallery-deck">
-      <div class="gallery-deck-main">
-        <div class="cosmos-pill-group" role="group" aria-label="Homepage view">
-          <button
-            id="layout-timeline-btn"
-            type="button"
-            data-exhibition-layout="timeline"
-            class="cosmos-pill-btn ${layout === 'timeline' ? 'is-active' : ''}"
-            aria-pressed="${layout === 'timeline'}"
-          >
-            <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
-              <line x1="2.5" y1="1.5" x2="2.5" y2="12.5" />
-              <circle cx="2.5" cy="3.5" r="1.4" fill="currentColor" stroke="none" />
-              <circle cx="2.5" cy="10" r="1.4" fill="currentColor" stroke="none" />
-              <rect x="6" y="1.5" width="7" height="4.2" rx="0.6" />
-              <rect x="6" y="8" width="7" height="4.2" rx="0.6" />
-            </svg>
-            <span>Timeline</span>
-          </button>
-          <button
-            id="layout-canvas-btn"
-            type="button"
-            data-exhibition-layout="canvas"
-            class="cosmos-pill-btn ${layout === 'canvas' ? 'is-active' : ''}"
-            aria-pressed="${layout === 'canvas'}"
-          >
-            <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
-              <rect x="1" y="1" width="3.3" height="6.5" rx="0.5" />
-              <rect x="5.4" y="1" width="3.3" height="4" rx="0.5" />
-              <rect x="9.7" y="1" width="3.3" height="7.5" rx="0.5" />
-              <rect x="1" y="9" width="3.3" height="4" rx="0.5" />
-              <rect x="5.4" y="6.5" width="3.3" height="6.5" rx="0.5" />
-              <rect x="9.7" y="10" width="3.3" height="3" rx="0.5" />
-            </svg>
-            <span>Canvas</span>
-          </button>
-          <button
-            id="layout-editorial-btn"
-            type="button"
-            data-exhibition-layout="editorial"
-            class="cosmos-pill-btn ${layout === 'editorial' ? 'is-active' : ''}"
-            aria-pressed="${layout === 'editorial'}"
-          >
-            <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
-              <rect x="1" y="1.5" width="6.2" height="5" rx="0.5" />
-              <line x1="9" y1="2.7" x2="13" y2="2.7" />
-              <line x1="9" y1="5.2" x2="12.2" y2="5.2" />
-              <rect x="6.8" y="8" width="6.2" height="4.5" rx="0.5" />
-              <line x1="1" y1="9.2" x2="5" y2="9.2" />
-              <line x1="1" y1="11.5" x2="4.2" y2="11.5" />
-            </svg>
-            <span>Editorial</span>
-          </button>
-        </div>
+  const resetHtml = hasActiveFilters
+    ? `<button id="reset-filters-btn" type="button" class="cosmos-chip cosmos-chip-reset">Reset ✕</button>`
+    : '';
 
-        <div class="gallery-deck-sort">
-          <span class="cosmos-deck-label">ARRANGE</span>
-          <div class="cosmos-pill-group is-subtle" role="group" aria-label="Sort artworks">
-            <button
-              type="button"
-              data-quick-sort="date-desc"
-              class="cosmos-pill-btn ${sort === 'date-desc' ? 'is-active' : ''}"
-              aria-pressed="${sort === 'date-desc'}"
-            >Newest</button>
-            <button
-              type="button"
-              data-quick-sort="date-asc"
-              class="cosmos-pill-btn ${sort === 'date-asc' ? 'is-active' : ''}"
-              aria-pressed="${sort === 'date-asc'}"
-            >Oldest</button>
-            <button
-              type="button"
-              data-quick-sort="color"
-              class="cosmos-pill-btn ${sort === 'color' ? 'is-active' : ''}"
-              aria-pressed="${sort === 'color'}"
-              title="Arrange artworks across the pigment color spectrum"
-            >
-              <span class="color-wheel-dots" aria-hidden="true">
-                <span style="background:#d85c3f"></span>
-                <span style="background:#e7bd48"></span>
-                <span style="background:#3675a4"></span>
-              </span>
-              <span>Color</span>
-            </button>
-            <button
-              type="button"
-              data-quick-sort="random"
-              class="cosmos-pill-btn ${sort === 'random' ? 'is-active' : ''}"
-              aria-pressed="${sort === 'random'}"
-              title="Shuffle artworks — click again for a new arrangement"
-            >
-              <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
-                <path d="M1.5 4h2.2c1.2 0 1.8.8 2.6 2l1.4 2c.8 1.2 1.4 2 2.6 2h2.2" />
-                <path d="M10.8 8.3 12.5 10l-1.7 1.7" />
-                <path d="M1.5 10h2.2c1.2 0 1.8-.8 2.6-2l1.4-2c.8-1.2 1.4-2 2.6-2h2.2" />
-                <path d="M10.8 2.3 12.5 4l-1.7 1.7" />
-              </svg>
-              <span>Shuffle</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      ${subjectChipsHtml || yearJumpHtml ? `<div class="gallery-deck-sub">${subjectChipsHtml}${yearJumpHtml}</div>` : ''}
-    </div>
-  `;
+  const subEl = document.getElementById('cosmos-dock-sub');
+  const combinedSub = `${subjectChipsHtml}${ageSelectHtml}${resetHtml}`;
+  subEl.innerHTML = combinedSub || yearJumpHtml
+    ? `${combinedSub ? `<div class="cosmos-chip-strip" role="group" aria-label="Filter by theme and age">${combinedSub}</div>` : ''}${yearJumpHtml}`
+    : '';
 }
 
 function renderExhibitionTimeline(items) {
@@ -872,12 +916,7 @@ function renderExhibitionTimeline(items) {
     byYear.get(year).push(item);
   }
 
-  const ascendingYears = state.sortBy === 'date-asc' || state.sortBy === 'call-asc';
-  const years = [...byYear.keys()].sort((a, b) => {
-    if (a === 'Undated') return 1;
-    if (b === 'Undated') return -1;
-    return ascendingYears ? a.localeCompare(b) : b.localeCompare(a);
-  });
+  const years = getOrderedTimelineYears(items);
 
   let runningEager = 6;
   const sectionsHtml = years
@@ -950,7 +989,6 @@ function renderExhibitionTimeline(items) {
       : '';
 
   return `
-    ${renderExhibitionToolbar(items, years)}
     <div class="timeline-shell">
       ${sectionsHtml}
       ${railHtml}
@@ -960,7 +998,6 @@ function renderExhibitionTimeline(items) {
 
 function renderExhibitionCanvas(items) {
   return `
-    ${renderExhibitionToolbar(items, [])}
     <div class="canvas-shell">
       ${renderBalancedMasonry(items, { mode: 'canvas', showYear: true, eagerCount: 8 })}
     </div>
@@ -968,15 +1005,11 @@ function renderExhibitionCanvas(items) {
 }
 
 function renderExhibitionView(items) {
-  const hasFilters = state.filterAge !== 'all' || state.filterSubject !== 'all' || state.search.trim() !== '';
-  if (!items.length) {
-    return `${hasFilters ? renderExhibitionToolbar(items, []) : ''}${renderEmptyState()}`;
-  }
+  if (!items.length) return renderEmptyState();
   if (state.exhibitionLayout === 'timeline') return renderExhibitionTimeline(items);
   if (state.exhibitionLayout === 'canvas') return renderExhibitionCanvas(items);
   const isCurator = state.auth.isCurator;
   return `
-    ${renderExhibitionToolbar(items, [])}
     <div class="exhibition-stream">
       ${items
         .map((item, idx) => {
@@ -1396,11 +1429,13 @@ function renderApp() {
   const mount = document.getElementById('app-view');
 
   if (state.loading) {
+    renderCosmosDock([], []);
     mount.innerHTML = `<div class="empty-state"><p class="mono" style="font-size:0.8rem;">Loading The ${esc(state.profile.childName)} Archive…</p></div>`;
     return;
   }
 
   if (state.loadError) {
+    renderCosmosDock([], []);
     mount.innerHTML = `
       <div class="empty-state">
         <h2>Unable to reach archive database</h2>
@@ -1412,6 +1447,10 @@ function renderApp() {
   }
 
   const items = getFilteredArtworks();
+  const timelineYears =
+    state.view === 'exhibition' && state.exhibitionLayout === 'timeline' ? getOrderedTimelineYears(items) : [];
+  renderCosmosDock(items, timelineYears);
+
   if (state.view === 'exhibition') mount.innerHTML = renderExhibitionView(items);
   else if (state.view === 'index') mount.innerHTML = renderIndexView(items);
   else if (state.view === 'shelves') mount.innerHTML = renderShelvesView(items);
@@ -3097,10 +3136,79 @@ function bindEvents() {
     if (state.sortBy === 'random') reseedShuffle(state.artworks);
     renderApp();
   });
-  document.getElementById('search-input').addEventListener('input', (e) => { state.search = e.target.value; renderApp(); });
+  document.getElementById('search-input').addEventListener('input', (e) => {
+    state.search = e.target.value;
+    renderApp();
+  });
   document.getElementById('mobile-filter-toggle').addEventListener('click', (e) => {
     const open = document.getElementById('filter-controls').classList.toggle('is-open');
     e.currentTarget.setAttribute('aria-expanded', String(open));
+  });
+
+  // Floating translucent Cosmos dock (Exhibition homepage)
+  const cosmosDock = document.getElementById('cosmos-dock');
+  document.getElementById('cosmos-search-input').addEventListener('input', (e) => {
+    state.search = e.target.value;
+    const ribbonSearch = document.getElementById('search-input');
+    if (ribbonSearch && ribbonSearch.value !== state.search) ribbonSearch.value = state.search;
+    renderApp();
+  });
+  cosmosDock.addEventListener('change', (e) => {
+    if (e.target.id === 'cosmos-age-select') {
+      state.filterAge = e.target.value;
+      renderApp();
+    }
+  });
+  cosmosDock.addEventListener('click', (e) => {
+    const layoutBtn = e.target.closest('[data-exhibition-layout]');
+    if (layoutBtn) {
+      const next = layoutBtn.dataset.exhibitionLayout;
+      state.exhibitionLayout = ['timeline', 'canvas', 'editorial'].includes(next) ? next : 'timeline';
+      renderApp();
+      return;
+    }
+
+    const quickSortBtn = e.target.closest('[data-quick-sort]');
+    if (quickSortBtn) {
+      const nextSort = quickSortBtn.dataset.quickSort;
+      state.sortBy = nextSort;
+      if (nextSort === 'random') reseedShuffle(state.artworks);
+      renderApp();
+      return;
+    }
+
+    const quickSubjBtn = e.target.closest('[data-quick-subject]');
+    if (quickSubjBtn) {
+      const chosen = quickSubjBtn.dataset.quickSubject;
+      if (chosen === 'all') {
+        state.filterSubject = 'all';
+        state.filterAge = 'all';
+      } else {
+        state.filterSubject = state.filterSubject === chosen ? 'all' : chosen;
+      }
+      renderApp();
+      return;
+    }
+
+    const jumpYearBtn = e.target.closest('[data-jump-year]');
+    if (jumpYearBtn) {
+      const yr = jumpYearBtn.dataset.jumpYear;
+      const target = document.getElementById(`timeline-year-${yr}`);
+      if (target) {
+        setActiveTimelineYear(yr);
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return;
+    }
+
+    if (e.target.closest('#reset-filters-btn')) {
+      state.filterAge = 'all';
+      state.filterSubject = 'all';
+      state.search = '';
+      document.getElementById('search-input').value = '';
+      document.getElementById('cosmos-search-input').value = '';
+      renderApp();
+    }
   });
 
   const appView = document.getElementById('app-view');
@@ -3212,6 +3320,8 @@ function bindEvents() {
       state.filterSubject = 'all';
       state.search = '';
       document.getElementById('search-input').value = '';
+      const cosmosSearch = document.getElementById('cosmos-search-input');
+      if (cosmosSearch) cosmosSearch.value = '';
       renderApp();
       return;
     }
