@@ -51,11 +51,13 @@ import {
 import {
   STUDIO_BACKDROPS,
   STUDIO_BACKDROP_MODES,
+  STUDIO_FRAMES,
   STUDIO_PAPER_FLATNESS,
   STUDIO_PRESETS,
   compositeArtworkOnBackdrop,
   getPaperFlatnessConfig,
   getStudioBackdropConfig,
+  getStudioFrameConfig,
   getStudioImageStyle,
   hasCustomStudioSettings,
   normalizeStudioSettings,
@@ -66,7 +68,7 @@ import {
 const BACKDROP_PREFS_STORAGE_KEY = 'dov_studio_backdrop_prefs_v1';
 
 function loadBackdropPrefs() {
-  const fallback = { autoApply: true, backdrop: 'gallery', mode: 'ai-cutout', paperFlatness: 'natural' };
+  const fallback = { autoApply: true, backdrop: 'gallery', mode: 'ai-cutout', paperFlatness: 'natural', frame: 'none' };
   try {
     const raw = JSON.parse(localStorage.getItem(BACKDROP_PREFS_STORAGE_KEY) || 'null');
     if (!raw || typeof raw !== 'object') return fallback;
@@ -75,6 +77,7 @@ function loadBackdropPrefs() {
       backdrop: STUDIO_BACKDROPS.some((b) => b.id === raw.backdrop) ? raw.backdrop : 'gallery',
       mode: raw.mode === 'museum-mat' ? 'museum-mat' : 'ai-cutout',
       paperFlatness: STUDIO_PAPER_FLATNESS.some((f) => f.id === raw.paperFlatness) ? raw.paperFlatness : 'natural',
+      frame: STUDIO_FRAMES.some((f) => f.id === raw.frame) ? raw.frame : 'none',
     };
   } catch {
     return fallback;
@@ -190,6 +193,7 @@ const state = {
   lightboxBakeBusy: false,
   lightboxBackdropChoice: loadBackdropPrefs().backdrop,
   lightboxPaperFlatness: loadBackdropPrefs().paperFlatness,
+  lightboxFrameChoice: loadBackdropPrefs().frame,
   lightboxBackdropBusy: false,
   lightboxBackdropStatus: '',
   lightboxBackdropDraft: null, // { mode, backdrop, processed }
@@ -2002,12 +2006,40 @@ function closeDepositDrawer() {
   el.setAttribute('aria-hidden', 'true');
 }
 
+function renderFrameSwatchStrip({ activeId = 'none', attrName = 'data-deposit-frame', disabled = false } = {}) {
+  const safeActive = getStudioFrameConfig(activeId).id;
+  return `
+    <div class="frame-picker-block">
+      <span class="mono backdrop-flatness-label">MATTE, BORDER OR FRAME</span>
+      <div class="frame-swatch-strip" role="radiogroup" aria-label="Choose matte, border, or frame">
+        ${STUDIO_FRAMES.map(
+          (fr) => `
+          <button
+            type="button"
+            class="frame-swatch-pill ${safeActive === fr.id ? 'is-active' : ''}"
+            ${attrName}="${esc(fr.id)}"
+            role="radio"
+            aria-checked="${safeActive === fr.id ? 'true' : 'false'}"
+            title="${esc(fr.desc)}"
+            ${disabled ? 'disabled' : ''}
+          >
+            <span class="frame-swatch-icon is-frame-${esc(fr.id)}" aria-hidden="true"></span>
+            <span>${esc(fr.shortLabel)}</span>
+          </button>
+        `
+        ).join('')}
+      </div>
+    </div>
+  `;
+}
+
 function renderDepositBackdropBar() {
   const mount = document.getElementById('deposit-backdrop-bar');
   if (!mount) return;
   const prefs = state.backdropPrefs;
   const activeCfg = getStudioBackdropConfig(prefs.backdrop);
   const activeFlatness = getPaperFlatnessConfig(prefs.paperFlatness);
+  const activeFrame = getStudioFrameConfig(prefs.frame);
   const anyBusy = state.intakeQueue.some((q) => q.studioBusy);
   const queuedNeedsApply = state.intakeQueue.some(
     (q) =>
@@ -2016,15 +2048,16 @@ function renderDepositBackdropBar() {
         q.studio.backdropMode === 'original' ||
         q.studio.backdrop !== prefs.backdrop ||
         q.studio.backdropMode !== prefs.mode ||
-        (q.studio.paperFlatness || 'natural') !== activeFlatness.id)
+        (q.studio.paperFlatness || 'natural') !== activeFlatness.id ||
+        (q.studio.frame || 'none') !== activeFrame.id)
   );
 
   mount.innerHTML = `
     <div class="deposit-backdrop-card">
       <div class="deposit-backdrop-head">
         <div class="deposit-backdrop-title-group">
-          <span class="mono edit-acquisition-label">UNIFORM STUDIO BACKDROP</span>
-          <span class="deposit-backdrop-sub">Preserves natural paper texture, evens uneven shadows &amp; mounts every upload on one museum backdrop</span>
+          <span class="mono edit-acquisition-label">UNIFORM STUDIO BACKDROP &amp; FRAMING</span>
+          <span class="deposit-backdrop-sub">Cleans up backgrounds while preserving paper texture — then dress with a matte, border, or gallery frame</span>
         </div>
         <button
           type="button"
@@ -2054,6 +2087,8 @@ function renderDepositBackdropBar() {
         `
         ).join('')}
       </div>
+
+      ${renderFrameSwatchStrip({ activeId: activeFrame.id, attrName: 'data-deposit-frame', disabled: anyBusy })}
 
       <div class="deposit-backdrop-foot">
         <div class="backdrop-mode-toggle" role="radiogroup" aria-label="Backdrop framing mode">
@@ -2092,7 +2127,7 @@ function renderDepositBackdropBar() {
         ${
           queuedNeedsApply
             ? `<button type="button" class="studio-action-pill is-highlight" data-deposit-apply-all-backdrop ${anyBusy ? 'disabled' : ''}>
-                 ✦ Apply ${esc(activeCfg.shortLabel)} to All (${state.intakeQueue.length})
+                 ✦ Apply ${esc(activeCfg.shortLabel)}${activeFrame.id !== 'none' ? ` + ${esc(activeFrame.shortLabel)}` : ''} to All (${state.intakeQueue.length})
                </button>`
             : ''
         }
@@ -2101,10 +2136,11 @@ function renderDepositBackdropBar() {
   `;
 }
 
-async function applyStudioBackdropToAllQueued({ mode, backdrop, paperFlatness, forceAll = false } = {}) {
+async function applyStudioBackdropToAllQueued({ mode, backdrop, paperFlatness, frame, forceAll = false } = {}) {
   const targetMode = mode || state.backdropPrefs.mode;
   const targetBackdrop = backdrop || state.backdropPrefs.backdrop;
   const targetFlatness = paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  const targetFrame = frame || state.backdropPrefs.frame || 'none';
   for (const item of state.intakeQueue) {
     if (!item.previewable) continue;
     const curMode = item.studio?.backdropMode || 'original';
@@ -2114,6 +2150,7 @@ async function applyStudioBackdropToAllQueued({ mode, backdrop, paperFlatness, f
       backdropMode: forceAll ? targetMode : curMode,
       backdrop: targetBackdrop,
       paperFlatness: targetFlatness,
+      frame: targetFrame,
       autoPolished: true,
     };
     await rebuildIntakeVisuals(item);
@@ -2130,20 +2167,23 @@ async function rebuildIntakeVisuals(item) {
     backdropMode: 'original',
     backdrop: state.backdropPrefs.backdrop,
     paperFlatness: state.backdropPrefs.paperFlatness || 'natural',
+    frame: state.backdropPrefs.frame || 'none',
   };
   const mode = s.backdropMode || 'original';
   const backdropId = s.backdrop || state.backdropPrefs.backdrop || 'gallery';
   const paperFlatness = s.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  const frameId = s.frame || state.backdropPrefs.frame || 'none';
   const backdropCfg = getStudioBackdropConfig(backdropId);
+  const frameCfg = getStudioFrameConfig(frameId);
 
   item.studioBusy = true;
   item.backdropError = null;
   item.backdropNote = '';
   item.backdropStatus =
     mode === 'ai-cutout' && !item.cutoutBlob
-      ? `Isolating artwork & setting ${backdropCfg.label} backdrop…`
+      ? `Isolating artwork & setting ${backdropCfg.label}${frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : ''}…`
       : mode !== 'original'
-      ? `Applying ${backdropCfg.label} studio backdrop…`
+      ? `Applying ${backdropCfg.label}${frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : ''}…`
       : '';
   renderDepositBackdropBar();
   renderIntakeQueue();
@@ -2183,6 +2223,7 @@ async function rebuildIntakeVisuals(item) {
           originalSource: rawSrc,
           backdrop: backdropId,
           paperFlatness,
+          frame: frameId,
           autoBalance: s.autoPolished !== false,
           rotate90: s.rotate90 || 0,
           trim: s.trim || 0,
@@ -2197,6 +2238,7 @@ async function rebuildIntakeVisuals(item) {
             originalSource: rawSrc,
             backdrop: backdropId,
             paperFlatness,
+            frame: frameId,
             autoBalance: s.autoPolished !== false,
             rotate90: s.rotate90 || 0,
             trim: s.trim || 0,
@@ -2211,6 +2253,7 @@ async function rebuildIntakeVisuals(item) {
         item.backdropNote = out.protectionNote;
       }
       s.paperFlatness = out.paperFlatness || paperFlatness;
+      s.frame = out.frame || frameId;
       item.imageSrc = out.dataUrl;
       item.thumbDataUrl = out.thumbDataUrl;
       item.fullBlob = out.fullBlob;
@@ -2434,6 +2477,7 @@ async function handleIncomingFiles(fileList) {
         backdropMode: prefs.autoApply ? prefs.mode : 'original',
         backdrop: prefs.backdrop,
         paperFlatness: prefs.paperFlatness || 'natural',
+        frame: prefs.frame || 'none',
       },
       studioBusy: false,
       backdropStatus: '',
@@ -2555,6 +2599,7 @@ function renderIntakeQueue() {
         };
         const bMode = studio.backdropMode || 'original';
         const bCfg = getStudioBackdropConfig(studio.backdrop || state.backdropPrefs.backdrop);
+        const fCfg = getStudioFrameConfig(studio.frame || state.backdropPrefs.frame);
         const studioCss = getStudioImageStyle({ preset: studio.preset }).cssText;
         const angles = Array.isArray(item.angles) ? item.angles : [];
         const totalAngles = 1 + angles.length;
@@ -2571,7 +2616,7 @@ function renderIntakeQueue() {
             <div class="intake-studio-box">
               <div class="intake-studio-head">
                 <span class="mono edit-acquisition-label">
-                  STUDIO BACKDROP &amp; POLISH${bMode !== 'original' ? ` · ${esc(bCfg.shortLabel.toUpperCase())}` : ''}
+                  STUDIO &amp; FRAMING${bMode !== 'original' ? ` · ${esc(bCfg.shortLabel.toUpperCase())}${fCfg.id !== 'none' ? ` · ${esc(fCfg.shortLabel.toUpperCase())}` : ''}` : ''}
                 </span>
                 <div class="intake-studio-actions">
                   <button
@@ -2882,6 +2927,7 @@ async function commitIntakeQueue() {
                     backdrop: q.studio.backdrop || state.backdropPrefs.backdrop,
                     backdropMode: q.studio.backdropMode,
                     paperFlatness: q.studio.paperFlatness || state.backdropPrefs.paperFlatness || 'natural',
+                    frame: q.studio.frame || state.backdropPrefs.frame || 'none',
                   }
                 : {}),
             }
@@ -3686,21 +3732,24 @@ async function generate3DModelForArtwork(target) {
   }
 }
 
-async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessId) {
+async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessId, frameId) {
   if (!target || state.lightboxBackdropBusy || state.lightboxBakeBusy) return;
   const cfg = getStudioBackdropConfig(backdropId || state.lightboxBackdropChoice || state.backdropPrefs.backdrop);
   const flatCfg = getPaperFlatnessConfig(flatnessId || state.lightboxPaperFlatness || state.backdropPrefs.paperFlatness);
+  const frameCfg = getStudioFrameConfig(frameId || state.lightboxFrameChoice || state.backdropPrefs.frame);
   state.lightboxBackdropChoice = cfg.id;
   state.lightboxPaperFlatness = flatCfg.id;
+  state.lightboxFrameChoice = frameCfg.id;
   state.lightboxBackdropBusy = true;
   state.lightboxStageMode = 'photos';
   state.lightboxAngleIdx = 0;
 
   const hasCachedCutout = state.lightboxCutoutCache && state.lightboxCutoutCache.itemId === target.id && state.lightboxCutoutCache.blob;
+  const frameSuffix = frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : '';
   state.lightboxBackdropStatus =
     mode === 'ai-cutout' && !hasCachedCutout
-      ? `Isolating artwork & protecting paper texture for ${cfg.label}…`
-      : `Rendering ${cfg.label} (${flatCfg.shortLabel}) preview…`;
+      ? `Isolating artwork & protecting paper texture for ${cfg.label}${frameSuffix}…`
+      : `Rendering ${cfg.label}${frameSuffix} (${flatCfg.shortLabel}) preview…`;
   renderLightbox();
 
   try {
@@ -3737,6 +3786,7 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
         originalSource: sourceUrl,
         backdrop: cfg.id,
         paperFlatness: flatCfg.id,
+        frame: frameCfg.id,
         autoBalance: true,
         tilt: effectiveMode === 'museum-mat' ? sd.tilt || 0 : 0,
         trim: effectiveMode === 'museum-mat' ? sd.trim || 0 : 0,
@@ -3751,6 +3801,7 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
           originalSource: sourceUrl,
           backdrop: cfg.id,
           paperFlatness: flatCfg.id,
+          frame: frameCfg.id,
           autoBalance: true,
           tilt: sd.tilt || 0,
           trim: sd.trim || 0,
@@ -3769,6 +3820,7 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
       requestedMode: mode,
       backdrop: cfg.id,
       paperFlatness: flatCfg.id,
+      frame: frameCfg.id,
       paperProtected: Boolean(processed.paperProtected),
       protectionNote: processed.protectionNote || '',
       processed: { ...processed, palette },
@@ -3806,6 +3858,7 @@ function openLightbox(id, startEditing = false) {
   state.lightboxStudioDraft = state.lightboxEditing ? normalizeStudioSettings(item?.metadata?.studio) : null;
   state.lightboxBackdropChoice = item?.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
   state.lightboxPaperFlatness = item?.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  state.lightboxFrameChoice = item?.metadata?.studio?.frame || state.backdropPrefs.frame || 'none';
   if (model3d) ensureModelViewerLoaded().catch(() => {});
   preloadArtworkFrames(getArtworkFrames(item));
   syncPlateUrl(id);
@@ -3857,6 +3910,7 @@ function navigateLightbox(delta) {
   state.lightboxBackdropStatus = '';
   state.lightboxBackdropChoice = next?.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
   state.lightboxPaperFlatness = next?.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  state.lightboxFrameChoice = next?.metadata?.studio?.frame || state.backdropPrefs.frame || 'none';
   state.lightboxGen3dError = null;
   state.lightboxGen3dErrorCode = null;
   state.confirmDeleteId = null;
@@ -4014,7 +4068,11 @@ function renderLightbox() {
           backdropDraft
             ? `<div class="turntable-hint-pill is-backdrop-preview" aria-live="polite">
                  <span aria-hidden="true">✦</span>
-                 <span>Previewing <strong>${esc(getStudioBackdropConfig(backdropDraft.backdrop).label)}</strong> (${
+                 <span>Previewing <strong>${esc(getStudioBackdropConfig(backdropDraft.backdrop).label)}${
+                   backdropDraft.frame && backdropDraft.frame !== 'none'
+                     ? ` · ${esc(getStudioFrameConfig(backdropDraft.frame).label)}`
+                     : ''
+                 }</strong> (${
                    backdropDraft.paperProtected
                      ? 'Paper Protected'
                      : backdropDraft.mode === 'ai-cutout'
@@ -4068,6 +4126,7 @@ function renderLightbox() {
     const usedAnglesCount = Math.min(frames.length, selected3dPreset.maxAngles);
     const activeBackdropId = backdropDraft?.backdrop || state.lightboxBackdropChoice || item.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
     const activeFlatnessId = backdropDraft?.paperFlatness || state.lightboxPaperFlatness || item.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+    const activeFrameId = backdropDraft?.frame || state.lightboxFrameChoice || item.metadata?.studio?.frame || state.backdropPrefs.frame || 'none';
     const draftActiveMode = backdropDraft ? backdropDraft.requestedMode || backdropDraft.mode : null;
     const savedOrigAvailable = hasSavedOriginalPhoto(item);
     const sqlBucketSnippet =
@@ -4091,7 +4150,7 @@ function renderLightbox() {
 
           <div class="edit-backdrop-box">
             <div class="edit-acquisition-head">
-              <span class="mono edit-acquisition-label">UNIFORM STUDIO BACKDROP</span>
+              <span class="mono edit-acquisition-label">UNIFORM STUDIO BACKDROP &amp; FRAMING</span>
               ${
                 savedOrigAvailable && !backdropDraft
                   ? `<button type="button" class="editorial-link edit-reset-acq" data-lb-restore-original ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}>Restore Original</button>`
@@ -4116,6 +4175,11 @@ function renderLightbox() {
               `
               ).join('')}
             </div>
+            ${renderFrameSwatchStrip({
+              activeId: activeFrameId,
+              attrName: 'data-lb-frame',
+              disabled: state.lightboxBackdropBusy || state.lightboxBakeBusy,
+            })}
             <div class="edit-studio-bake-row">
               <button
                 type="button"
@@ -4174,7 +4238,7 @@ function renderLightbox() {
                      </button>
                    </div>`
                 : `<p class="edit-acquisition-hint">
-                     Preserves natural paper texture while evening out uneven shadows. Original photo is kept safely so you can restore anytime.
+                     Run <strong>Smart Cutout</strong> or <strong>Paper &amp; Mat</strong>, then tap any backdrop, matte, border, or frame to preview live — original photo stays safely backed up.
                    </p>`
             }
           </div>
@@ -5556,16 +5620,32 @@ function bindEvents() {
         return;
       }
 
+      const frameBtn = e.target.closest('[data-deposit-frame]');
+      if (frameBtn) {
+        const nextFrame = frameBtn.getAttribute('data-deposit-frame');
+        if (!nextFrame || state.intakeQueue.some((q) => q.studioBusy)) return;
+        state.backdropPrefs = { ...state.backdropPrefs, frame: nextFrame };
+        saveBackdropPrefs(state.backdropPrefs);
+        renderDepositBackdropBar();
+        // Instantly re-frame active queued items reusing cached cutouts
+        await applyStudioBackdropToAllQueued({ frame: nextFrame, forceAll: false });
+        return;
+      }
+
       if (e.target.closest('[data-deposit-apply-all-backdrop]')) {
         if (state.intakeQueue.some((q) => q.studioBusy)) return;
         await applyStudioBackdropToAllQueued({
           mode: state.backdropPrefs.mode,
           backdrop: state.backdropPrefs.backdrop,
           paperFlatness: state.backdropPrefs.paperFlatness,
+          frame: state.backdropPrefs.frame,
           forceAll: true,
         });
         const cfg = getStudioBackdropConfig(state.backdropPrefs.backdrop);
-        showToast(`Applied ${cfg.label} studio backdrop across all queued uploads.`);
+        const fCfg = getStudioFrameConfig(state.backdropPrefs.frame);
+        showToast(
+          `Applied ${cfg.label}${fCfg.id !== 'none' ? ` + ${fCfg.label}` : ''} across all queued uploads.`
+        );
       }
     });
   }
@@ -6133,12 +6213,57 @@ function bindEvents() {
         const target = state.artworks.find((x) => x.id === state.lightboxId);
         if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
           const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
-          await previewLightboxStudioBackdrop(target, previewMode, nextId, state.lightboxPaperFlatness);
+          await previewLightboxStudioBackdrop(
+            target,
+            previewMode,
+            nextId,
+            state.lightboxPaperFlatness,
+            state.lightboxFrameChoice
+          );
         } else {
           const box = lbBackdropSwatchBtn.closest('.edit-backdrop-box');
           if (box) {
             box.querySelectorAll('[data-lb-backdrop-swatch]').forEach((b) => {
               const active = b.getAttribute('data-lb-backdrop-swatch') === nextId;
+              b.classList.toggle('is-active', active);
+              b.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    const lbFrameBtn = e.target.closest('[data-lb-frame]');
+    if (lbFrameBtn && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      const nextFrame = lbFrameBtn.getAttribute('data-lb-frame');
+      if (nextFrame) {
+        state.lightboxFrameChoice = nextFrame;
+        state.backdropPrefs = { ...state.backdropPrefs, frame: nextFrame };
+        saveBackdropPrefs(state.backdropPrefs);
+        const target = state.artworks.find((x) => x.id === state.lightboxId);
+        if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+          const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+          await previewLightboxStudioBackdrop(
+            target,
+            previewMode,
+            state.lightboxBackdropChoice,
+            state.lightboxPaperFlatness,
+            nextFrame
+          );
+        } else if (target && state.lightboxCutoutCache && state.lightboxCutoutCache.itemId === target.id) {
+          await previewLightboxStudioBackdrop(
+            target,
+            'ai-cutout',
+            state.lightboxBackdropChoice,
+            state.lightboxPaperFlatness,
+            nextFrame
+          );
+        } else {
+          const box = lbFrameBtn.closest('.edit-backdrop-box');
+          if (box) {
+            box.querySelectorAll('[data-lb-frame]').forEach((b) => {
+              const active = b.getAttribute('data-lb-frame') === nextFrame;
               b.classList.toggle('is-active', active);
               b.setAttribute('aria-checked', active ? 'true' : 'false');
             });
@@ -6158,7 +6283,13 @@ function bindEvents() {
         const target = state.artworks.find((x) => x.id === state.lightboxId);
         if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
           const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
-          await previewLightboxStudioBackdrop(target, previewMode, state.lightboxBackdropChoice, nextFlat);
+          await previewLightboxStudioBackdrop(
+            target,
+            previewMode,
+            state.lightboxBackdropChoice,
+            nextFlat,
+            state.lightboxFrameChoice
+          );
         } else {
           const box = lbPaperFlatnessBtn.closest('.edit-backdrop-box');
           if (box) {
@@ -6178,7 +6309,13 @@ function bindEvents() {
       const mode = lbApplyBackdropBtn.getAttribute('data-lb-apply-backdrop') || 'ai-cutout';
       const target = state.artworks.find((x) => x.id === state.lightboxId);
       if (target) {
-        await previewLightboxStudioBackdrop(target, mode, state.lightboxBackdropChoice, state.lightboxPaperFlatness);
+        await previewLightboxStudioBackdrop(
+          target,
+          mode,
+          state.lightboxBackdropChoice,
+          state.lightboxPaperFlatness,
+          state.lightboxFrameChoice
+        );
       }
       return;
     }
@@ -6204,7 +6341,10 @@ function bindEvents() {
         state.lightboxAngleIdx = 0;
         renderApp();
         const cfg = getStudioBackdropConfig(draft.backdrop);
-        showToast(`Saved ${cfg.label} studio backdrop — original photo preserved safely.`);
+        const fCfg = getStudioFrameConfig(draft.frame);
+        showToast(
+          `Saved ${cfg.label}${fCfg.id !== 'none' ? ` + ${fCfg.label}` : ''} — original photo preserved safely.`
+        );
       } catch (err) {
         showToast(err?.message || 'Could not save studio backdrop.');
       } finally {

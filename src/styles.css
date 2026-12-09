@@ -5370,6 +5370,106 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
   color: var(--ink-muted);
 }
 
+.frame-picker-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.36rem;
+}
+
+.frame-swatch-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.34rem;
+}
+
+.frame-swatch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  padding: 0.28rem 0.6rem 0.28rem 0.38rem;
+  border-radius: 999px;
+  border: 1px solid var(--rule-strong);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.7rem;
+  font-weight: 500;
+  line-height: 1.1;
+  cursor: pointer;
+  transition: background-color 0.16s var(--ease), color 0.16s var(--ease), border-color 0.16s var(--ease), transform 0.16s var(--ease);
+}
+
+.frame-swatch-pill:hover:not(:disabled) {
+  border-color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.frame-swatch-pill.is-active {
+  background: var(--ink);
+  color: var(--bg);
+  border-color: var(--ink);
+}
+
+.frame-swatch-pill:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.frame-swatch-icon {
+  width: 15px;
+  height: 15px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  display: inline-block;
+  box-sizing: border-box;
+  background: #faf9f5;
+}
+
+.frame-swatch-icon.is-frame-none {
+  background: transparent;
+  border: 1px dashed currentColor;
+  opacity: 0.65;
+}
+
+.frame-swatch-icon.is-frame-archival-border {
+  background: #f5f3ee;
+  border: 1px solid #1e1c1a;
+  box-shadow: inset 0 0 0 2px #f5f3ee, inset 0 0 0 2.5px rgba(30, 28, 26, 0.35);
+}
+
+.frame-swatch-icon.is-frame-museum-matte {
+  background: #fdfcf9;
+  border: 1px solid rgba(0, 0, 0, 0.22);
+  box-shadow: inset 0 0 0 3px #f3efe6, inset 0 0 0 4px #d6d0c4;
+}
+
+.frame-swatch-icon.is-frame-natural-oak {
+  background: #fbfaf7;
+  border: 3px solid #cfa976;
+  box-shadow: inset 0 0 0 1px rgba(96, 66, 30, 0.45), 0 0 0 0.5px rgba(96, 66, 30, 0.4);
+}
+
+.frame-swatch-icon.is-frame-gallery-black {
+  background: #ffffff;
+  border: 3px solid #1c1c20;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25), 0 0 0 0.5px rgba(255, 255, 255, 0.28);
+}
+
+.frame-swatch-icon.is-frame-walnut-fillet {
+  background: #faf8f2;
+  border: 3px solid #4c2e19;
+  box-shadow: inset 0 0 0 1.4px #e2ba5c, 0 0 0 0.5px rgba(42, 22, 10, 0.55);
+}
+
+.frame-swatch-icon.is-frame-ornate-gold {
+  background: #faf6eb;
+  border: 3.5px solid #d4a843;
+  box-shadow:
+    inset 0 0 0 1px #6e4e15,
+    inset 0 0 0 2px #f8e49c,
+    0 0 0 1px #7d5917;
+}
+
 .backdrop-preview-confirm {
   display: flex;
   flex-wrap: wrap;

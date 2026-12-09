@@ -105,12 +105,61 @@ export const STUDIO_PAPER_FLATNESS = [
   },
 ];
 
+export const STUDIO_FRAMES = [
+  {
+    id: 'none',
+    label: 'No Frame',
+    shortLabel: 'None',
+    desc: 'Pure uniform studio backdrop with soft gallery shadow',
+  },
+  {
+    id: 'archival-border',
+    label: 'Archival Border',
+    shortLabel: 'Border',
+    desc: 'Minimalist Swiss double-hairline exhibition plate border',
+  },
+  {
+    id: 'museum-matte',
+    label: 'Beveled Matte',
+    shortLabel: 'Matte',
+    desc: 'Thick 8-ply museum conservation mat with crisp 45° bevel cut',
+  },
+  {
+    id: 'natural-oak',
+    label: 'Natural Oak',
+    shortLabel: 'Oak',
+    desc: 'Mitered blond gallery oak hardwood frame with beveled conservation mat',
+  },
+  {
+    id: 'gallery-black',
+    label: 'Gallery Black',
+    shortLabel: 'Black',
+    desc: 'Architectural matte-satin black museum box frame with beveled mat',
+  },
+  {
+    id: 'walnut-fillet',
+    label: 'Walnut & Gold',
+    shortLabel: 'Walnut',
+    desc: 'Classic dark American walnut molding with metallic gold inner fillet & beveled mat',
+  },
+  {
+    id: 'ornate-gold',
+    label: 'Ornate Gilded',
+    shortLabel: 'Ornate Gold',
+    desc: 'Baroque carved gold-leaf museum frame with corner acanthus scrolls, pearl liner & mat',
+  },
+];
+
 export function getStudioBackdropConfig(id) {
   return STUDIO_BACKDROPS.find((b) => b.id === id) || STUDIO_BACKDROPS[0];
 }
 
 export function getPaperFlatnessConfig(id) {
   return STUDIO_PAPER_FLATNESS.find((f) => f.id === id) || STUDIO_PAPER_FLATNESS[0];
+}
+
+export function getStudioFrameConfig(id) {
+  return STUDIO_FRAMES.find((f) => f.id === id) || STUDIO_FRAMES[0];
 }
 
 const PRESET_DEFAULTS = {
@@ -137,7 +186,8 @@ export function normalizeStudioSettings(raw) {
   const backdrop = STUDIO_BACKDROPS.some((b) => b.id === s.backdrop) ? s.backdrop : null;
   const backdropMode = s.backdropMode === 'ai-cutout' || s.backdropMode === 'museum-mat' ? s.backdropMode : null;
   const paperFlatness = STUDIO_PAPER_FLATNESS.some((f) => f.id === s.paperFlatness) ? s.paperFlatness : 'natural';
-  return { preset, exposure, contrast, warmth, tilt, trim, autoPolished, backdrop, backdropMode, paperFlatness };
+  const frame = STUDIO_FRAMES.some((f) => f.id === s.frame) ? s.frame : 'none';
+  return { preset, exposure, contrast, warmth, tilt, trim, autoPolished, backdrop, backdropMode, paperFlatness, frame };
 }
 
 export function hasCustomStudioSettings(raw) {
@@ -1460,12 +1510,12 @@ function upsampleMaskToAlpha(mask, mw, mh, outW, outH, { softRamp = true } = {})
  * Draws a two-layer physically grounded studio drop shadow from a foreground canvas
  * without double-drawing semi-transparent anti-aliased artwork edges.
  */
-function drawTwoLayerStudioShadow(ctx, fgCanvas, drawX, drawY, drawW, drawH, shadowRgb, outMaxDim) {
+function drawTwoLayerStudioShadow(ctx, fgCanvas, drawX, drawY, drawW, drawH, shadowRgb, outMaxDim, strength = 1) {
   const offscreenShift = Math.max(outMaxDim * 2, 4096);
 
   // Pass 1: Soft ambient studio lift shadow
   ctx.save();
-  ctx.shadowColor = `rgba(${shadowRgb}, 0.16)`;
+  ctx.shadowColor = `rgba(${shadowRgb}, ${(0.16 * strength).toFixed(3)})`;
   ctx.shadowBlur = Math.max(8, Math.round(outMaxDim * 0.036));
   ctx.shadowOffsetX = offscreenShift;
   ctx.shadowOffsetY = Math.max(4, Math.round(outMaxDim * 0.017));
@@ -1474,7 +1524,7 @@ function drawTwoLayerStudioShadow(ctx, fgCanvas, drawX, drawY, drawW, drawH, sha
 
   // Pass 2: Tight lower contact shadow to anchor piece in gallery light
   ctx.save();
-  ctx.shadowColor = `rgba(${shadowRgb}, 0.12)`;
+  ctx.shadowColor = `rgba(${shadowRgb}, ${(0.12 * strength).toFixed(3)})`;
   ctx.shadowBlur = Math.max(3, Math.round(outMaxDim * 0.011));
   ctx.shadowOffsetX = offscreenShift;
   ctx.shadowOffsetY = Math.max(2, Math.round(outMaxDim * 0.005));
@@ -1483,10 +1533,829 @@ function drawTwoLayerStudioShadow(ctx, fgCanvas, drawX, drawY, drawW, drawH, sha
 }
 
 /**
+ * Draws a realistic two-layer gallery wall shadow beneath a rectangular matte or frame.
+ */
+function drawRectWallShadow(ctx, x, y, w, h, shadowRgb, outMaxDim, depth = 1) {
+  // Pass 1: Deep ambient gallery wall lift shadow
+  ctx.save();
+  ctx.fillStyle = '#000000';
+  ctx.shadowColor = `rgba(${shadowRgb}, ${(0.22 * depth).toFixed(3)})`;
+  ctx.shadowBlur = Math.max(12, Math.round(outMaxDim * 0.042 * depth));
+  ctx.shadowOffsetX = Math.round(outMaxDim * 0.004 * depth);
+  ctx.shadowOffsetY = Math.max(6, Math.round(outMaxDim * 0.022 * depth));
+  ctx.fillRect(x + 1, y + 1, Math.max(1, w - 2), Math.max(1, h - 2));
+  ctx.restore();
+
+  // Pass 2: Crisp contact shadow directly under the lower molding lip
+  ctx.save();
+  ctx.fillStyle = '#000000';
+  ctx.shadowColor = `rgba(${shadowRgb}, ${(0.18 * depth).toFixed(3)})`;
+  ctx.shadowBlur = Math.max(4, Math.round(outMaxDim * 0.012 * depth));
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = Math.max(2, Math.round(outMaxDim * 0.007 * depth));
+  ctx.fillRect(x + 1, y + 1, Math.max(1, w - 2), Math.max(1, h - 2));
+  ctx.restore();
+}
+
+const cachedFrameTextures = {};
+function getFrameTextureTile(kind) {
+  if (cachedFrameTextures[kind]) return cachedFrameTextures[kind];
+
+  const c = document.createElement('canvas');
+  if (kind === 'oak' || kind === 'walnut') {
+    c.width = 256;
+    c.height = 64;
+    const tctx = c.getContext('2d');
+    const img = tctx.createImageData(c.width, c.height);
+    const d = img.data;
+    const isOak = kind === 'oak';
+    let seed = isOak ? 41927 : 98231;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    // Subtle fiber row weights for realistic longitudinal wood grain
+    const rowShift = new Float32Array(c.height);
+    for (let y = 0; y < c.height; y += 1) {
+      rowShift[y] = (rand() - 0.5) * 1.1;
+    }
+    for (let y = 0; y < c.height; y += 1) {
+      for (let x = 0; x < c.width; x += 1) {
+        const wave = Math.sin((y * 0.34 + Math.sin(x * 0.045) * 1.8) * (isOak ? 1.1 : 0.85));
+        const fine = Math.sin(y * 1.45 + x * 0.02) * 0.45 + rowShift[y] * 0.65;
+        const pore = rand() > 0.965 ? -1.4 : 0;
+        const v = clamp(wave * 0.45 + fine * 0.4 + pore * 0.45, -1, 1);
+        const i = (y * c.width + x) * 4;
+        const dark = v < 0;
+        if (isOak) {
+          d[i] = dark ? 112 : 248;
+          d[i + 1] = dark ? 78 : 226;
+          d[i + 2] = dark ? 44 : 188;
+          d[i + 3] = Math.round(Math.abs(v) * 46);
+        } else {
+          d[i] = dark ? 22 : 138;
+          d[i + 1] = dark ? 12 : 96;
+          d[i + 2] = dark ? 6 : 62;
+          d[i + 3] = Math.round(Math.abs(v) * 58);
+        }
+      }
+    }
+    tctx.putImageData(img, 0, 0);
+  } else {
+    // Burnished antique gold-leaf patina with warm red-bole undertones
+    c.width = 128;
+    c.height = 128;
+    const tctx = c.getContext('2d');
+    const img = tctx.createImageData(c.width, c.height);
+    const d = img.data;
+    let seed = 77123;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let y = 0; y < c.height; y += 1) {
+      for (let x = 0; x < c.width; x += 1) {
+        const leaf = Math.sin(x * 0.12 + Math.cos(y * 0.09) * 2.1) * Math.cos(y * 0.11);
+        const grain = (rand() - 0.5) * 0.7;
+        const val = clamp(leaf * 0.55 + grain * 0.45, -1, 1);
+        const i = (y * c.width + x) * 4;
+        if (val >= 0) {
+          d[i] = 255;
+          d[i + 1] = 240;
+          d[i + 2] = 176;
+          d[i + 3] = Math.round(val * 34);
+        } else {
+          // Antique red-bole / umber patina in subtle crevices
+          d[i] = 94;
+          d[i + 1] = 52;
+          d[i + 2] = 18;
+          d[i + 3] = Math.round(-val * 44);
+        }
+      }
+    }
+    tctx.putImageData(img, 0, 0);
+  }
+  cachedFrameTextures[kind] = c;
+  return c;
+}
+
+/**
+ * Renders an authentic 8-ply conservation mat board with tactile rag tooth, recessed window
+ * shadow, and directional 45° beveled white core cut.
+ */
+function drawArchivalMatBoard(
+  ctx,
+  { matX, matY, matW, matH, winX, winY, winW, winH, fgCanvas, artX, artY, artW, artH, isFloatCutout, backdropId, shadowRgb, outMaxDim }
+) {
+  const matToneMap = {
+    gallery: { top: '#FCFBF8', bottom: '#F4F1EA', backing: '#F6F4EE' },
+    'pure-white': { top: '#FFFFFF', bottom: '#F8F8F6', backing: '#FAFAFA' },
+    'warm-linen': { top: '#FAF6EE', bottom: '#EFE8DA', backing: '#F4EFE4' },
+    'museum-stone': { top: '#F7F6F2', bottom: '#ECEBE6', backing: '#F1F0EC' },
+  };
+  const tone = matToneMap[backdropId] || matToneMap.gallery;
+
+  // 1. Conservation mat board surface
+  const matGrad = ctx.createLinearGradient(matX, matY, matX, matY + matH);
+  matGrad.addColorStop(0, tone.top);
+  matGrad.addColorStop(1, tone.bottom);
+  ctx.fillStyle = matGrad;
+  ctx.fillRect(matX, matY, matW, matH);
+
+  // Subtle archival cotton-rag grain across the mat board
+  try {
+    const grainTile = getArchivalPaperGrainTile();
+    const pat = ctx.createPattern(grainTile, 'repeat');
+    if (pat) {
+      ctx.save();
+      ctx.fillStyle = pat;
+      ctx.fillRect(matX, matY, matW, matH);
+      ctx.restore();
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 2. Recessed window opening & artwork mount
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(winX, winY, winW, winH);
+  ctx.clip();
+
+  ctx.fillStyle = tone.backing;
+  ctx.fillRect(winX, winY, winW, winH);
+
+  if (isFloatCutout) {
+    drawTwoLayerStudioShadow(ctx, fgCanvas, artX, artY, artW, artH, shadowRgb, outMaxDim, 0.72);
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(fgCanvas, artX, artY, artW, artH);
+
+  // Directional soft shadow cast by the thick 8-ply mat opening onto the recessed artwork
+  const lipDepth = Math.max(4, Math.round(outMaxDim * 0.0085));
+  const topSh = ctx.createLinearGradient(winX, winY, winX, winY + lipDepth * 1.4);
+  topSh.addColorStop(0, 'rgba(20, 18, 14, 0.20)');
+  topSh.addColorStop(1, 'rgba(20, 18, 14, 0)');
+  ctx.fillStyle = topSh;
+  ctx.fillRect(winX, winY, winW, lipDepth * 1.4);
+
+  const leftSh = ctx.createLinearGradient(winX, winY, winX + lipDepth * 1.05, winY);
+  leftSh.addColorStop(0, 'rgba(20, 18, 14, 0.13)');
+  leftSh.addColorStop(1, 'rgba(20, 18, 14, 0)');
+  ctx.fillStyle = leftSh;
+  ctx.fillRect(winX, winY, lipDepth * 1.05, winH);
+
+  const rightSh = ctx.createLinearGradient(winX + winW, winY, winX + winW - lipDepth * 0.65, winY);
+  rightSh.addColorStop(0, 'rgba(20, 18, 14, 0.06)');
+  rightSh.addColorStop(1, 'rgba(20, 18, 14, 0)');
+  ctx.fillStyle = rightSh;
+  ctx.fillRect(winX + winW - lipDepth * 0.65, winY, lipDepth * 0.65, winH);
+
+  ctx.restore();
+
+  // 3. Authentic 45° beveled white archival mat core around the window opening
+  const b = Math.max(2.5, Math.round(outMaxDim * 0.0044));
+  const ox0 = winX - b;
+  const oy0 = winY - b;
+  const ox1 = winX + winW + b;
+  const oy1 = winY + winH + b;
+  const ix0 = winX;
+  const iy0 = winY;
+  const ix1 = winX + winW;
+  const iy1 = winY + winH;
+
+  const drawBevelQuad = (pts, fill) => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    ctx.lineTo(pts[1][0], pts[1][1]);
+    ctx.lineTo(pts[2][0], pts[2][1]);
+    ctx.lineTo(pts[3][0], pts[3][1]);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+  };
+
+  // Overhead light: top bevel in shadow, left softly shaded, right softly lit, bottom crisp white catch-light
+  drawBevelQuad([[ox0, oy0], [ox1, oy0], [ix1, iy0], [ix0, iy0]], '#D6D2C9');
+  drawBevelQuad([[ox0, oy0], [ix0, iy0], [ix0, iy1], [ox0, oy1]], '#E4E0D8');
+  drawBevelQuad([[ox1, oy0], [ox1, oy1], [ix1, iy1], [ix1, iy0]], '#F7F5F0');
+  drawBevelQuad([[ox0, oy1], [ix0, iy1], [ix1, iy1], [ox1, oy1]], '#FFFFFF');
+
+  // Hairline crisp crease along outer bevel fold
+  ctx.save();
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.075)';
+  ctx.lineWidth = Math.max(1, outMaxDim / 1800);
+  ctx.strokeRect(ox0 + 0.5, oy0 + 0.5, ox1 - ox0 - 1, oy1 - oy0 - 1);
+  ctx.restore();
+}
+
+/**
+ * Draws 4 true 45°-mitered molding rails around `(fx, fy, fw, fh)` with directional
+ * cross-section profile lighting, oriented wood/gold grain texture, and interior rabbet shadow.
+ */
+function drawMiteredMoldingRails(ctx, fx, fy, fw, fh, r, { stopsBySide, textureKind = null, textureAlpha = 0.7, seamAlpha = 0.22 }) {
+  const x0 = fx;
+  const y0 = fy;
+  const x1 = fx + fw;
+  const y1 = fy + fh;
+  const ix0 = fx + r;
+  const iy0 = fy + r;
+  const ix1 = fx + fw - r;
+  const iy1 = fy + fh - r;
+
+  const sides = [
+    {
+      name: 'top',
+      poly: [[x0, y0], [x1, y0], [ix1, iy0], [ix0, iy0]],
+      grad: [0, y0, 0, iy0],
+      vertical: false,
+    },
+    {
+      name: 'right',
+      poly: [[x1, y0], [x1, y1], [ix1, iy1], [ix1, iy0]],
+      grad: [x1, 0, ix1, 0],
+      vertical: true,
+    },
+    {
+      name: 'bottom',
+      poly: [[x1, y1], [x0, y1], [ix0, iy1], [ix1, iy1]],
+      grad: [0, y1, 0, iy1],
+      vertical: false,
+    },
+    {
+      name: 'left',
+      poly: [[x0, y1], [x0, y0], [ix0, iy0], [ix0, iy1]],
+      grad: [x0, 0, ix0, 0],
+      vertical: true,
+    },
+  ];
+
+  const texTile = textureKind ? getFrameTextureTile(textureKind) : null;
+
+  for (const side of sides) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(side.poly[0][0], side.poly[0][1]);
+    ctx.lineTo(side.poly[1][0], side.poly[1][1]);
+    ctx.lineTo(side.poly[2][0], side.poly[2][1]);
+    ctx.lineTo(side.poly[3][0], side.poly[3][1]);
+    ctx.closePath();
+    ctx.clip();
+
+    const stops = stopsBySide[side.name] || stopsBySide.top;
+    const g = ctx.createLinearGradient(side.grad[0], side.grad[1], side.grad[2], side.grad[3]);
+    for (const [pos, col] of stops) g.addColorStop(pos, col);
+    ctx.fillStyle = g;
+    ctx.fillRect(x0 - 1, y0 - 1, fw + 2, fh + 2);
+
+    // Orient procedural wood/gold texture cleanly parallel to each rail
+    if (texTile) {
+      ctx.save();
+      ctx.globalAlpha = textureAlpha;
+      const pat = ctx.createPattern(texTile, 'repeat');
+      if (pat) {
+        if (side.vertical) {
+          ctx.translate(x0, y0);
+          ctx.rotate(Math.PI / 2);
+          ctx.fillStyle = pat;
+          ctx.fillRect(0, -fw - 4, fh + 4, fw + 8);
+        } else {
+          ctx.translate(x0, y0);
+          ctx.fillStyle = pat;
+          ctx.fillRect(-4, -4, fw + 8, fh + 8);
+        }
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // Subtle 45° miter join hairlines at the 4 corners (closes sub-pixel antialias seams & adds authentic craft)
+  ctx.save();
+  ctx.strokeStyle = `rgba(0, 0, 0, ${seamAlpha})`;
+  ctx.lineWidth = Math.max(1, r * 0.018);
+  const miters = [
+    [x0, y0, ix0, iy0],
+    [x1, y0, ix1, iy0],
+    [x1, y1, ix1, iy1],
+    [x0, y1, ix0, iy1],
+  ];
+  for (const [ax, ay, bx, by] of miters) {
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Crisp outer edge contour & deep rabbet interior shadow cast onto the conservation mat
+  ctx.save();
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.28)';
+  ctx.lineWidth = Math.max(1, r * 0.02);
+  ctx.strokeRect(x0 + 0.5, y0 + 0.5, fw - 1, fh - 1);
+  ctx.restore();
+
+  // Interior rabbet depth shadow falling inside the frame opening onto the mat board
+  const inW = ix1 - ix0;
+  const inH = iy1 - iy0;
+  const rabDepth = Math.max(6, Math.round(r * 0.42));
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(ix0, iy0, inW, inH);
+  ctx.clip();
+
+  const topR = ctx.createLinearGradient(ix0, iy0, ix0, iy0 + rabDepth * 1.4);
+  topR.addColorStop(0, 'rgba(12, 10, 8, 0.34)');
+  topR.addColorStop(0.45, 'rgba(12, 10, 8, 0.11)');
+  topR.addColorStop(1, 'rgba(12, 10, 8, 0)');
+  ctx.fillStyle = topR;
+  ctx.fillRect(ix0, iy0, inW, rabDepth * 1.4);
+
+  const leftR = ctx.createLinearGradient(ix0, iy0, ix0 + rabDepth * 1.05, iy0);
+  leftR.addColorStop(0, 'rgba(12, 10, 8, 0.24)');
+  leftR.addColorStop(0.5, 'rgba(12, 10, 8, 0.07)');
+  leftR.addColorStop(1, 'rgba(12, 10, 8, 0)');
+  ctx.fillStyle = leftR;
+  ctx.fillRect(ix0, iy0, rabDepth * 1.05, inH);
+
+  const rightR = ctx.createLinearGradient(ix1, iy0, ix1 - rabDepth * 0.7, iy0);
+  rightR.addColorStop(0, 'rgba(12, 10, 8, 0.14)');
+  rightR.addColorStop(1, 'rgba(12, 10, 8, 0)');
+  ctx.fillStyle = rightR;
+  ctx.fillRect(ix1 - rabDepth * 0.7, iy0, rabDepth * 0.7, inH);
+
+  const botR = ctx.createLinearGradient(ix0, iy1, ix0, iy1 - rabDepth * 0.55);
+  botR.addColorStop(0, 'rgba(12, 10, 8, 0.10)');
+  botR.addColorStop(1, 'rgba(12, 10, 8, 0)');
+  ctx.fillStyle = botR;
+  ctx.fillRect(ix0, iy1 - rabDepth * 0.55, inW, rabDepth * 0.55);
+
+  ctx.restore();
+}
+
+/**
+ * Draws sculpted baroque relief ornaments (continuous gilded pearl bead liner, outer fluted
+ * gadroons, 4 corner acanthus scroll cartouches, and 4 center-rail medallion crests) on top
+ * of the mitered gilded rails for the `ornate-gold` museum frame.
+ */
+function drawOrnateGoldCarvings(ctx, fx, fy, fw, fh, r) {
+  // 1. Continuous inner 3D gilded pearl / astragal bead liner
+  const beadInset = r * 0.785;
+  const bx0 = fx + beadInset;
+  const by0 = fy + beadInset;
+  const bx1 = fx + fw - beadInset;
+  const by1 = fy + fh - beadInset;
+  const beadR = Math.max(1.8, r * 0.068);
+  const beadPitch = beadR * 2.55;
+
+  const drawBead = (cx, cy) => {
+    // Recessed dark patina under-shadow
+    ctx.fillStyle = 'rgba(58, 38, 8, 0.62)';
+    ctx.beginPath();
+    ctx.arc(cx + beadR * 0.22, cy + beadR * 0.28, beadR * 1.02, 0, Math.PI * 2);
+    ctx.fill();
+    // Burnished gold pearl body
+    const bg = ctx.createRadialGradient(cx - beadR * 0.35, cy - beadR * 0.35, beadR * 0.1, cx, cy, beadR);
+    bg.addColorStop(0, '#FFF6C8');
+    bg.addColorStop(0.45, '#E4BA57');
+    bg.addColorStop(1, '#8D651D');
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.arc(cx, cy, beadR, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  const horizCount = Math.max(4, Math.floor((bx1 - bx0) / beadPitch));
+  const hStep = (bx1 - bx0) / horizCount;
+  for (let i = 0; i <= horizCount; i += 1) {
+    const x = bx0 + i * hStep;
+    drawBead(x, by0);
+    drawBead(x, by1);
+  }
+  const vertCount = Math.max(4, Math.floor((by1 - by0) / beadPitch));
+  const vStep = (by1 - by0) / vertCount;
+  for (let i = 1; i < vertCount; i += 1) {
+    const y = by0 + i * vStep;
+    drawBead(bx0, y);
+    drawBead(bx1, y);
+  }
+
+  // 2. Delicate fluted gadroon leaf ridges along the rolled outer ogee crest
+  const fluteInset = r * 0.23;
+  const fluteLen = r * 0.15;
+  const flutePitch = Math.max(7, r * 0.26);
+  const clearEnd = r * 1.65;
+
+  const drawFluteTick = (cx, cy, vertical) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (vertical) ctx.rotate(Math.PI / 2);
+    ctx.strokeStyle = 'rgba(72, 48, 12, 0.34)';
+    ctx.lineWidth = Math.max(1.2, r * 0.036);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -fluteLen * 0.55);
+    ctx.lineTo(0, fluteLen * 0.55);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 246, 198, 0.56)';
+    ctx.lineWidth = Math.max(0.9, r * 0.022);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.024, -fluteLen * 0.45);
+    ctx.lineTo(-r * 0.024, fluteLen * 0.45);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  const midX = fx + fw / 2;
+  const midY = fy + fh / 2;
+  const centerClear = r * 0.95;
+
+  for (let x = fx + clearEnd; x <= fx + fw - clearEnd; x += flutePitch) {
+    if (Math.abs(x - midX) < centerClear) continue;
+    drawFluteTick(x, fy + fluteInset, false);
+    drawFluteTick(x, fy + fh - fluteInset, false);
+  }
+  for (let y = fy + clearEnd; y <= fy + fh - clearEnd; y += flutePitch) {
+    if (Math.abs(y - midY) < centerClear) continue;
+    drawFluteTick(fx + fluteInset, y, true);
+    drawFluteTick(fx + fw - fluteInset, y, true);
+  }
+
+  // Helper to paint a sculpted gold relief path with cast shadow, rich gold body, and champagne rim highlight
+  const paintSculptedShape = (drawPathFn) => {
+    ctx.save();
+    ctx.translate(r * 0.028, r * 0.038);
+    drawPathFn();
+    ctx.fillStyle = 'rgba(54, 34, 6, 0.52)';
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    drawPathFn();
+    const g = ctx.createLinearGradient(0, 0, r * 1.4, r * 1.4);
+    g.addColorStop(0, '#FFF3BE');
+    g.addColorStop(0.32, '#E6BC5A');
+    g.addColorStop(0.7, '#BA8C2E');
+    g.addColorStop(1, '#7D5817');
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(78, 52, 12, 0.58)';
+    ctx.lineWidth = Math.max(0.9, r * 0.02);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(-r * 0.012, -r * 0.014);
+    drawPathFn();
+    ctx.strokeStyle = 'rgba(255, 248, 212, 0.72)';
+    ctx.lineWidth = Math.max(0.8, r * 0.018);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // 3. Four sculpted baroque corner acanthus & scroll cartouches
+  const drawCornerCartouche = (cx, cy, rotRad) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rotRad);
+
+    // Sweeping acanthus scroll petals extending symmetrically down both rails from the 45° miter
+    const drawWing = (flip) => {
+      ctx.save();
+      if (flip) {
+        ctx.scale(1, -1);
+        ctx.rotate(-Math.PI / 2);
+      }
+      // Outer scrolled acanthus leaf hugging top rail
+      paintSculptedShape(() => {
+        ctx.beginPath();
+        ctx.moveTo(r * 0.16, r * 0.16);
+        ctx.bezierCurveTo(r * 0.52, r * 0.04, r * 1.15, r * 0.08, r * 1.56, r * 0.24);
+        ctx.bezierCurveTo(r * 1.28, r * 0.44, r * 0.92, r * 0.46, r * 0.68, r * 0.56);
+        ctx.bezierCurveTo(r * 0.58, r * 0.34, r * 0.36, r * 0.34, r * 0.16, r * 0.16);
+        ctx.closePath();
+      });
+      // Delicate secondary baroque C-scroll curl along inner torus
+      paintSculptedShape(() => {
+        ctx.beginPath();
+        ctx.moveTo(r * 0.62, r * 0.54);
+        ctx.bezierCurveTo(r * 0.88, r * 0.48, r * 1.18, r * 0.56, r * 1.26, r * 0.66);
+        ctx.bezierCurveTo(r * 1.04, r * 0.72, r * 0.82, r * 0.66, r * 0.62, r * 0.54);
+        ctx.closePath();
+      });
+      ctx.restore();
+    };
+
+    drawWing(false);
+    drawWing(true);
+
+    // Central diagonal acanthus shell fan & cabochon medallion right across the 45° corner miter
+    paintSculptedShape(() => {
+      ctx.beginPath();
+      ctx.moveTo(r * 0.12, r * 0.12);
+      ctx.bezierCurveTo(r * 0.54, r * 0.06, r * 0.86, r * 0.28, r * 0.82, r * 0.82);
+      ctx.bezierCurveTo(r * 0.28, r * 0.86, r * 0.06, r * 0.54, r * 0.12, r * 0.12);
+      ctx.closePath();
+    });
+
+    // Raised gilded pearl jewel boss at corner crown
+    const jx = r * 0.44;
+    const jy = r * 0.44;
+    const jr = r * 0.165;
+    ctx.fillStyle = 'rgba(54, 34, 6, 0.52)';
+    ctx.beginPath();
+    ctx.arc(jx + r * 0.025, jy + r * 0.032, jr * 1.06, 0, Math.PI * 2);
+    ctx.fill();
+
+    const jg = ctx.createRadialGradient(jx - jr * 0.35, jy - jr * 0.35, jr * 0.1, jx, jy, jr);
+    jg.addColorStop(0, '#FFFBE0');
+    jg.addColorStop(0.45, '#ECC565');
+    jg.addColorStop(1, '#8C631A');
+    ctx.fillStyle = jg;
+    ctx.beginPath();
+    ctx.arc(jx, jy, jr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(72, 46, 10, 0.55)';
+    ctx.lineWidth = Math.max(0.8, r * 0.018);
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
+  drawCornerCartouche(fx, fy, 0);
+  drawCornerCartouche(fx + fw, fy, Math.PI / 2);
+  drawCornerCartouche(fx + fw, fy + fh, Math.PI);
+  drawCornerCartouche(fx, fy + fh, -Math.PI / 2);
+
+  // 4. Four carved baroque center-rail medallion crests (top, right, bottom, left)
+  const drawCenterCrest = (cx, cy, rotRad) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rotRad);
+    for (const s of [-1, 1]) {
+      ctx.save();
+      ctx.scale(s, 1);
+      paintSculptedShape(() => {
+        ctx.beginPath();
+        ctx.moveTo(0, r * 0.14);
+        ctx.bezierCurveTo(r * 0.34, r * 0.06, r * 0.68, r * 0.14, r * 0.86, r * 0.3);
+        ctx.bezierCurveTo(r * 0.62, r * 0.48, r * 0.32, r * 0.52, 0, r * 0.62);
+        ctx.closePath();
+      });
+      ctx.restore();
+    }
+    // Center oval rosette boss
+    const cr = r * 0.14;
+    const cg = ctx.createRadialGradient(-cr * 0.3, r * 0.32 - cr * 0.3, cr * 0.1, 0, r * 0.36, cr * 1.2);
+    cg.addColorStop(0, '#FFFBE0');
+    cg.addColorStop(0.5, '#E4BA58');
+    cg.addColorStop(1, '#865E18');
+    ctx.fillStyle = cg;
+    ctx.beginPath();
+    ctx.ellipse(0, r * 0.36, cr * 1.25, cr * 0.85, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(72, 46, 10, 0.55)';
+    ctx.lineWidth = Math.max(0.8, r * 0.018);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  if (fw > r * 4.4) {
+    drawCenterCrest(midX, fy, 0);
+    drawCenterCrest(midX, fy + fh, Math.PI);
+  }
+  if (fh > r * 4.4) {
+    drawCenterCrest(fx + fw, midY, Math.PI / 2);
+    drawCenterCrest(fx, midY, -Math.PI / 2);
+  }
+}
+
+/**
+ * Returns molding profile gradients & texture metadata for each mitered frame style.
+ */
+function getMoldingSpec(frameId) {
+  if (frameId === 'natural-oak') {
+    return {
+      railRatio: 0.048,
+      textureKind: 'oak',
+      textureAlpha: 0.72,
+      seamAlpha: 0.2,
+      stopsBySide: {
+        top: [
+          [0, '#B58D5D'],
+          [0.08, '#E6CCA2'],
+          [0.24, '#D9B98B'],
+          [0.78, '#CAA474'],
+          [0.92, '#AF8858'],
+          [1, '#85623A'],
+        ],
+        left: [
+          [0, '#BC9464'],
+          [0.08, '#E3C69A'],
+          [0.24, '#D6B586'],
+          [0.78, '#C6A06F'],
+          [0.92, '#AA8353'],
+          [1, '#7D5C36'],
+        ],
+        right: [
+          [0, '#9E784B'],
+          [0.08, '#CFAF80'],
+          [0.24, '#C49F6E'],
+          [0.78, '#B68F5E'],
+          [0.92, '#9A7446'],
+          [1, '#6E4F2C'],
+        ],
+        bottom: [
+          [0, '#8D6A40'],
+          [0.08, '#C29E6E'],
+          [0.24, '#BA9564'],
+          [0.78, '#AE8857'],
+          [0.92, '#957043'],
+          [1, '#684B2A'],
+        ],
+      },
+    };
+  }
+
+  if (frameId === 'gallery-black') {
+    return {
+      railRatio: 0.04,
+      textureKind: null,
+      textureAlpha: 0,
+      seamAlpha: 0.42,
+      stopsBySide: {
+        top: [
+          [0, '#0C0C0E'],
+          [0.08, '#3B3B42'],
+          [0.22, '#242428'],
+          [0.82, '#1A1A1E'],
+          [0.93, '#101013'],
+          [1, '#060608'],
+        ],
+        left: [
+          [0, '#0E0E10'],
+          [0.08, '#34343B'],
+          [0.22, '#202024'],
+          [0.82, '#18181B'],
+          [0.93, '#0E0E11'],
+          [1, '#050507'],
+        ],
+        right: [
+          [0, '#09090B'],
+          [0.08, '#28282E'],
+          [0.22, '#1A1A1E'],
+          [0.82, '#131316'],
+          [0.93, '#0B0B0D'],
+          [1, '#040406'],
+        ],
+        bottom: [
+          [0, '#070709'],
+          [0.08, '#232328'],
+          [0.22, '#17171A'],
+          [0.82, '#121215'],
+          [0.93, '#09090B'],
+          [1, '#040405'],
+        ],
+      },
+    };
+  }
+
+  if (frameId === 'walnut-fillet') {
+    return {
+      railRatio: 0.056,
+      textureKind: 'walnut',
+      textureAlpha: 0.78,
+      seamAlpha: 0.28,
+      stopsBySide: {
+        top: [
+          [0, '#2A180D'],
+          [0.08, '#6D492E'],
+          [0.22, '#573720'],
+          [0.58, '#462B18'],
+          [0.74, '#321D0F'],
+          // Gleaming metallic gold-leaf inner fillet lip
+          [0.81, '#8D661F'],
+          [0.86, '#F4DC8F'],
+          [0.93, '#D5AC4E'],
+          [1, '#704F14'],
+        ],
+        left: [
+          [0, '#2C190E'],
+          [0.08, '#66432A'],
+          [0.22, '#51321D'],
+          [0.58, '#422816'],
+          [0.74, '#2E1B0E'],
+          [0.81, '#88621D'],
+          [0.86, '#EED484'],
+          [0.93, '#CCA346'],
+          [1, '#684912'],
+        ],
+        right: [
+          [0, '#22130A'],
+          [0.08, '#53351F'],
+          [0.22, '#432917'],
+          [0.58, '#362011'],
+          [0.74, '#24140A'],
+          [0.81, '#795618'],
+          [0.86, '#DFC16E'],
+          [0.93, '#BC9237'],
+          [1, '#5D400F'],
+        ],
+        bottom: [
+          [0, '#1D1008'],
+          [0.08, '#4A2F1B'],
+          [0.22, '#3C2414'],
+          [0.58, '#311D0F'],
+          [0.74, '#211209'],
+          [0.81, '#725016'],
+          [0.86, '#D5B562'],
+          [0.93, '#B28830'],
+          [1, '#563B0D'],
+        ],
+      },
+    };
+  }
+
+  // Ornate Gilded Baroque Gold Leaf
+  return {
+    railRatio: 0.084,
+    textureKind: 'gold',
+    textureAlpha: 0.56,
+    seamAlpha: 0.22,
+    stopsBySide: {
+      top: [
+        [0, '#593E11'],
+        [0.07, '#A77F2C'],
+        [0.18, '#F6E29B'],
+        [0.3, '#CFA442'],
+        [0.41, '#6C4C15'],
+        [0.5, '#A47D2B'],
+        [0.6, '#F4DC8E'],
+        [0.69, '#BE9234'],
+        [0.75, '#664714'],
+        [0.83, '#8E6820'],
+        [0.9, '#FCE9A8'],
+        [0.96, '#C59A3B'],
+        [1, '#674814'],
+      ],
+      left: [
+        [0, '#5C4012'],
+        [0.07, '#A07929'],
+        [0.18, '#F0DA8E'],
+        [0.3, '#C79C3C'],
+        [0.41, '#664814'],
+        [0.5, '#9B7527'],
+        [0.6, '#EED484'],
+        [0.69, '#B68B30'],
+        [0.75, '#614313'],
+        [0.83, '#86621E'],
+        [0.9, '#F4DF9B'],
+        [0.96, '#BC9136'],
+        [1, '#614312'],
+      ],
+      right: [
+        [0, '#4B330D'],
+        [0.07, '#8E6A22'],
+        [0.18, '#DEC171'],
+        [0.3, '#B3882E'],
+        [0.41, '#583C10'],
+        [0.5, '#8A6721'],
+        [0.6, '#DFC372'],
+        [0.69, '#A47B27'],
+        [0.75, '#54390F'],
+        [0.83, '#785719'],
+        [0.9, '#E4CA7E'],
+        [0.96, '#AA812C'],
+        [1, '#543A0F'],
+      ],
+      bottom: [
+        [0, '#452F0B'],
+        [0.07, '#85621E'],
+        [0.18, '#D5B664'],
+        [0.3, '#AA802A'],
+        [0.41, '#51370E'],
+        [0.5, '#815F1D'],
+        [0.6, '#D6B866'],
+        [0.69, '#9C7423'],
+        [0.75, '#4E350D'],
+        [0.83, '#715116'],
+        [0.9, '#DBBF72'],
+        [0.96, '#A17927'],
+        [1, '#4E350D'],
+      ],
+    },
+  };
+}
+
+/**
  * Composites either an AI-isolated RGBA cutout (`mode: 'ai-cutout'`) or a full-bleed
  * rectangular artwork (`mode: 'museum-mat'`) onto a uniform museum cyclorama backdrop
- * with balanced archival margins, anti-clipping paper-sheet protection, texture-preserving
- * flat-field illumination evening, and two-layer studio lighting shadows.
+ * with optional archival matte, border, or museum frame (`none` -> `ornate-gold`),
+ * anti-clipping paper-sheet protection, texture-preserving flat-field lighting, and
+ * physically grounded gallery shadows.
  */
 export async function compositeArtworkOnBackdrop(
   source,
@@ -1495,6 +2364,7 @@ export async function compositeArtworkOnBackdrop(
     originalSource = null,
     backdrop = 'gallery',
     paperFlatness = 'natural',
+    frame = 'none',
     autoBalance = true,
     rotate90 = 0,
     tilt = 0,
@@ -1524,6 +2394,8 @@ export async function compositeArtworkOnBackdrop(
 
   const cfg = getStudioBackdropConfig(backdrop);
   const flatnessId = getPaperFlatnessConfig(paperFlatness).id;
+  const frameCfg = getStudioFrameConfig(frame);
+  const frameId = frameCfg.id;
 
   let effectiveMode = mode;
   let paperProtected = false;
@@ -1642,16 +2514,56 @@ export async function compositeArtworkOnBackdrop(
     }
   }
 
-  // Compute balanced museum margins (slightly weighted bottom margin for optical hanging balance)
+  // Compute balanced museum geometry for the chosen Matte / Border / Frame
   const fgW = fgCanvas.width;
   const fgH = fgCanvas.height;
   const fgMax = Math.max(fgW, fgH);
-  const padX = Math.round(fgMax * (effectiveMode === 'museum-mat' ? 0.1 : 0.115));
-  const padTop = Math.round(fgMax * (effectiveMode === 'museum-mat' ? 0.095 : 0.105));
-  const padBottom = Math.round(fgMax * (effectiveMode === 'museum-mat' ? 0.11 : 0.125));
+  const isFloatCutout = effectiveMode === 'ai-cutout' && !paperProtected;
+  const isMoldedFrame =
+    frameId === 'natural-oak' || frameId === 'gallery-black' || frameId === 'walnut-fillet' || frameId === 'ornate-gold';
+  const moldingSpec = isMoldedFrame ? getMoldingSpec(frameId) : null;
 
-  let rawOutW = fgW + padX * 2;
-  let rawOutH = fgH + padTop + padBottom;
+  // Interior breathing space when float-mounting an isolated cutout inside a matte/frame window
+  const floatPad = frameId !== 'none' && frameId !== 'archival-border' && isFloatCutout ? Math.round(fgMax * 0.055) : 0;
+  const rawWinW = fgW + floatPad * 2;
+  const rawWinH = fgH + floatPad * 2;
+
+  let rawMatX = 0;
+  let rawMatTop = 0;
+  let rawMatBot = 0;
+  let rawRail = 0;
+  let wallPadX = Math.round(fgMax * (effectiveMode === 'museum-mat' ? 0.1 : 0.115));
+  let wallPadTop = Math.round(fgMax * (effectiveMode === 'museum-mat' ? 0.095 : 0.105));
+  let wallPadBot = Math.round(fgMax * (effectiveMode === 'museum-mat' ? 0.11 : 0.125));
+
+  if (frameId === 'archival-border') {
+    rawMatX = Math.round(fgMax * 0.052);
+    rawMatTop = Math.round(fgMax * 0.05);
+    rawMatBot = Math.round(fgMax * 0.056);
+    wallPadX = Math.round(fgMax * 0.075);
+    wallPadTop = Math.round(fgMax * 0.072);
+    wallPadBot = Math.round(fgMax * 0.082);
+  } else if (frameId === 'museum-matte') {
+    rawMatX = Math.round(fgMax * 0.11);
+    rawMatTop = Math.round(fgMax * 0.105);
+    rawMatBot = Math.round(fgMax * 0.122);
+    wallPadX = Math.round(fgMax * 0.082);
+    wallPadTop = Math.round(fgMax * 0.078);
+    wallPadBot = Math.round(fgMax * 0.09);
+  } else if (isMoldedFrame && moldingSpec) {
+    rawMatX = Math.round(fgMax * (frameId === 'ornate-gold' ? 0.092 : 0.105));
+    rawMatTop = Math.round(fgMax * (frameId === 'ornate-gold' ? 0.09 : 0.1));
+    rawMatBot = Math.round(fgMax * (frameId === 'ornate-gold' ? 0.102 : 0.115));
+    rawRail = Math.max(12, Math.round(fgMax * moldingSpec.railRatio));
+    wallPadX = Math.round(fgMax * 0.085);
+    wallPadTop = Math.round(fgMax * 0.08);
+    wallPadBot = Math.round(fgMax * 0.095);
+  }
+
+  const rawObjW = rawWinW + rawMatX * 2 + rawRail * 2;
+  const rawObjH = rawWinH + rawMatTop + rawMatBot + rawRail * 2;
+  let rawOutW = rawObjW + wallPadX * 2;
+  let rawOutH = rawObjH + wallPadTop + wallPadBot;
 
   // Gently harmonize extreme tall/wide slivers so plates sit rhythmically together in the gallery wall
   const minAspect = 0.64;
@@ -1666,12 +2578,31 @@ export async function compositeArtworkOnBackdrop(
   const outScale = Math.min(1, fullMaxEdge / Math.max(rawOutW, rawOutH));
   const outW = Math.max(1, Math.round(rawOutW * outScale));
   const outH = Math.max(1, Math.round(rawOutH * outScale));
+  const outMax = Math.max(outW, outH);
+
+  const objW = Math.max(1, Math.round(rawObjW * outScale));
+  const objH = Math.max(1, Math.round(rawObjH * outScale));
+  const objX = Math.round((outW - objW) / 2);
+  const objY = Math.round(Math.max(0, outH - objH) * 0.465);
+
+  const railW = isMoldedFrame ? Math.max(8, Math.round(rawRail * outScale)) : 0;
+  const matX = objX + railW;
+  const matY = objY + railW;
+  const matW = Math.max(1, objW - railW * 2);
+  const matH = Math.max(1, objH - railW * 2);
+
+  const scMatX = Math.round(rawMatX * outScale);
+  const scMatTop = Math.round(rawMatTop * outScale);
+  const scMatBot = Math.round(rawMatBot * outScale);
+  const winX = matX + scMatX;
+  const winY = matY + scMatTop;
+  const winW = Math.max(1, matW - scMatX * 2);
+  const winH = Math.max(1, matH - scMatTop - scMatBot);
+
   const drawW = Math.max(1, Math.round(fgW * outScale));
   const drawH = Math.max(1, Math.round(fgH * outScale));
-  const drawX = Math.round((outW - drawW) / 2);
-  // Vertically center with subtle museum optical lift (~48% down instead of 50%)
-  const extraY = Math.max(0, outH - drawH);
-  const drawY = Math.round(extraY * 0.465);
+  const drawX = winX + Math.round((winW - drawW) / 2);
+  const drawY = winY + Math.round((winH - drawH) / 2);
 
   const out = document.createElement('canvas');
   out.width = outW;
@@ -1679,21 +2610,106 @@ export async function compositeArtworkOnBackdrop(
   const ctx = out.getContext('2d', { willReadFrequently: true });
   paintStudioCyclorama(ctx, outW, outH, backdrop);
 
-  if (shadow) {
-    drawTwoLayerStudioShadow(ctx, fgCanvas, drawX, drawY, drawW, drawH, cfg.shadowRgb, Math.max(outW, outH));
-  }
+  if (frameId === 'none') {
+    if (shadow) {
+      drawTwoLayerStudioShadow(ctx, fgCanvas, drawX, drawY, drawW, drawH, cfg.shadowRgb, outMax);
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(fgCanvas, drawX, drawY, drawW, drawH);
 
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(fgCanvas, drawX, drawY, drawW, drawH);
+    // Ultra-subtle archival paper edge definition on rectangular Paper & Mat frames
+    if (effectiveMode === 'museum-mat') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.06)';
+      ctx.lineWidth = Math.max(1, Math.round(outMax / 1400));
+      ctx.strokeRect(drawX + 0.5, drawY + 0.5, drawW - 1, drawH - 1);
+      ctx.restore();
+    }
+  } else if (frameId === 'archival-border') {
+    if (shadow) {
+      drawTwoLayerStudioShadow(ctx, fgCanvas, drawX, drawY, drawW, drawH, cfg.shadowRgb, outMax, 0.88);
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(fgCanvas, drawX, drawY, drawW, drawH);
 
-  // Ultra-subtle archival paper edge definition on rectangular Paper & Mat frames
-  if (effectiveMode === 'museum-mat') {
+    // Minimalist Swiss archival double-hairline exhibition plate border
+    const lineW = Math.max(1.25, outMax / 950);
+    const innerInset = Math.max(5, Math.round(outMax * 0.0085));
     ctx.save();
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.06)';
-    ctx.lineWidth = Math.max(1, Math.round(Math.max(outW, outH) / 1400));
-    ctx.strokeRect(drawX + 0.5, drawY + 0.5, drawW - 1, drawH - 1);
+    ctx.strokeStyle = 'rgba(26, 24, 22, 0.72)';
+    ctx.lineWidth = lineW;
+    ctx.strokeRect(objX + 0.5, objY + 0.5, objW - 1, objH - 1);
+
+    ctx.strokeStyle = 'rgba(26, 24, 22, 0.2)';
+    ctx.lineWidth = Math.max(1, lineW * 0.65);
+    ctx.strokeRect(
+      objX + innerInset + 0.5,
+      objY + innerInset + 0.5,
+      Math.max(1, objW - innerInset * 2 - 1),
+      Math.max(1, objH - innerInset * 2 - 1)
+    );
     ctx.restore();
+  } else if (frameId === 'museum-matte') {
+    if (shadow) {
+      drawRectWallShadow(ctx, matX, matY, matW, matH, cfg.shadowRgb, outMax, 0.92);
+    }
+    drawArchivalMatBoard(ctx, {
+      matX,
+      matY,
+      matW,
+      matH,
+      winX,
+      winY,
+      winW,
+      winH,
+      fgCanvas,
+      artX: drawX,
+      artY: drawY,
+      artW: drawW,
+      artH: drawH,
+      isFloatCutout,
+      backdropId: cfg.id,
+      shadowRgb: cfg.shadowRgb,
+      outMaxDim: outMax,
+    });
+    // Crisp 8-ply conservation board outer paper edge
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.11)';
+    ctx.lineWidth = Math.max(1, Math.round(outMax / 1300));
+    ctx.strokeRect(matX + 0.5, matY + 0.5, matW - 1, matH - 1);
+    ctx.restore();
+  } else if (isMoldedFrame && moldingSpec) {
+    if (shadow) {
+      drawRectWallShadow(ctx, objX, objY, objW, objH, cfg.shadowRgb, outMax, frameId === 'ornate-gold' ? 1.22 : 1.08);
+    }
+    // 1. Archival beveled conservation mat & mounted artwork inside the frame opening
+    drawArchivalMatBoard(ctx, {
+      matX,
+      matY,
+      matW,
+      matH,
+      winX,
+      winY,
+      winW,
+      winH,
+      fgCanvas,
+      artX: drawX,
+      artY: drawY,
+      artW: drawW,
+      artH: drawH,
+      isFloatCutout,
+      backdropId: cfg.id,
+      shadowRgb: cfg.shadowRgb,
+      outMaxDim: outMax,
+    });
+    // 2. True 45° mitered molding rails + oriented wood/gold texture + interior rabbet shadow
+    drawMiteredMoldingRails(ctx, objX, objY, objW, objH, railW, moldingSpec);
+    // 3. Baroque carved gold ornaments (pearl liner, gadroons, corner acanthus scrolls & rail crests)
+    if (frameId === 'ornate-gold') {
+      drawOrnateGoldCarvings(ctx, objX, objY, objW, objH, railW);
+    }
   }
 
   const [fullRes, thumbRes] = await renderCanvasToBlobs(out, fullMaxEdge, thumbMaxEdge);
@@ -1710,6 +2726,7 @@ export async function compositeArtworkOnBackdrop(
     backdropMode: effectiveMode,
     requestedMode: mode,
     paperFlatness: flatnessId,
+    frame: frameId,
     paperProtected,
     protectionNote,
     lightingFlattened,
