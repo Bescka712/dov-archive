@@ -329,7 +329,7 @@ function renderChrome() {
   const isCurator = state.auth.isCurator;
   const name = (state.profile.childName || 'Dov').trim();
   const archiveName = `The ${name} Archive`;
-  document.title = `${archiveName} — Childhood Artwork Collection`;
+  document.title = `${archiveName} - The complete collection of the young artist`;
   document.getElementById('header-child-name').textContent = name.toUpperCase();
 
   // Public Visitor Mode vs. Curator Mode controls
