@@ -20,13 +20,16 @@ import {
   SAMPLE_ARTWORKS,
   createArtworkRecord,
   deleteArtworkRecord,
+  downloadGenerated3DBlob,
   fetchDriveFileBytes,
   getArtworkFrames,
+  getArtworkModel3D,
   getAuthSession,
   isCloudConfigured,
   listGoogleDriveFolder,
   loadArchive,
   onAuthChange,
+  poll3DModelGeneration,
   reassignSubjectInStore,
   removeArtworkAngleFiles,
   replaceArtworkPrimaryImage,
@@ -36,8 +39,10 @@ import {
   sendMagicLink,
   signInWithPassword,
   signOutCurator,
+  start3DModelGeneration,
   updateArtworkRecord,
   uploadArtworkAngle,
+  uploadArtworkModel3D,
 } from './storage.js';
 import {
   STUDIO_PRESETS,
@@ -86,16 +91,34 @@ const state = {
   driveThumbLoading: new Set(),
   lightboxId: null,
   lightboxEditing: false,
+  lightboxStageMode: '3d', // '3d' | 'photos'
+  lightboxModelAutoRotate: true,
   lightboxAngleIdx: 0,
   lightboxAutoSpin: false,
   lightboxStudioDraft: null,
   lightboxAnglesBusy: false,
   lightboxBakeBusy: false,
+  lightboxGen3dBusy: false,
+  lightboxGen3dProgress: '',
+  lightboxGen3dError: null,
+  lightboxGen3dErrorCode: null,
+  lightboxGlbBusy: false,
   confirmDeleteId: null,
   inquiryId: null,
 };
 
 let turntableSpinTimer = null;
+let modelViewerLoadPromise = null;
+
+function ensureModelViewerLoaded() {
+  if (!modelViewerLoadPromise) {
+    modelViewerLoadPromise = import('@google/model-viewer').catch((err) => {
+      modelViewerLoadPromise = null;
+      throw err;
+    });
+  }
+  return modelViewerLoadPromise;
+}
 
 // ============================================================================
 // Helpers & Derived Selectors
@@ -126,6 +149,10 @@ function studioImgAttrs(item, studioOverride = null) {
 }
 
 function render360Badge(item, extraClass = '') {
+  const model3d = getArtworkModel3D(item);
+  if (model3d) {
+    return `<span class="badge-360 is-true-3d${extraClass ? ` ${extraClass}` : ''}" title="Interactive 3D model — click to drag & orbit 360°"><span class="badge-360-icon" aria-hidden="true">◇</span>3D</span>`;
+  }
   const frames = getArtworkFrames(item);
   if (frames.length <= 1) return '';
   return `<span class="badge-360${extraClass ? ` ${extraClass}` : ''}" title="${frames.length} interactive 360° angles — click to rotate"><span class="badge-360-icon" aria-hidden="true">↻</span>360°</span>`;
@@ -1240,7 +1267,7 @@ function renderIndexView(items) {
                   <div class="ledger-title-cell">
                     <img class="ledger-mini-thumb studio-plate-img" style="${esc(getStudioImageStyle(item.metadata?.studio).cssText)}" src="${esc(item.thumbSrc || item.imageSrc)}" alt="" draggable="false" decoding="async" />
                     <div>
-                      <div class="ledger-title">${esc(item.title)} ${getArtworkFrames(item).length > 1 ? '<span class="badge-360 is-inline">↻ 360°</span>' : ''}</div>
+                      <div class="ledger-title">${esc(item.title)} ${render360Badge(item, 'is-inline')}</div>
                       <div class="ledger-sub">${esc(item.call.subjectLabel)}${item.medium ? ` · ${esc(item.medium)}` : ''}</div>
                     </div>
                   </div>
@@ -2156,12 +2183,26 @@ function renderIntakeQueue() {
         const anglesBoxHtml = `
           <div class="intake-angles-box">
             <div class="intake-studio-head">
-              <span class="mono edit-acquisition-label">3D TURNTABLE ANGLES · ${totalAngles > 1 ? `${totalAngles} ANGLES (360°)` : 'SINGLE VIEW'}</span>
-              <label class="studio-action-pill is-file-trigger">
-                + Add 3D Angles
-                <input type="file" class="sr-only" multiple accept="image/*,.heic,.heif" data-q-add-angles="${esc(item.queueId)}" />
-              </label>
+              <span class="mono edit-acquisition-label">3D MODEL &amp; ANGLES · ${item.model3dFile ? '3D .GLB ATTACHED' : totalAngles > 1 ? `${totalAngles} ANGLES (360°)` : 'SINGLE VIEW'}</span>
+              <div class="intake-studio-actions">
+                <label class="studio-action-pill is-file-trigger">
+                  + Add 3D Angles
+                  <input type="file" class="sr-only" multiple accept="image/*,.heic,.heif" data-q-add-angles="${esc(item.queueId)}" />
+                </label>
+                <label class="studio-action-pill is-file-trigger ${item.model3dFile ? 'is-active' : ''}" title="Attach an iPhone Scaniverse / Polycam .glb 3D model">
+                  ${item.model3dFile ? '◇ .glb Attached' : '↑ Attach .glb'}
+                  <input type="file" class="sr-only" accept=".glb,model/gltf-binary" data-q-add-glb="${esc(item.queueId)}" />
+                </label>
+              </div>
             </div>
+            ${
+              item.model3dFile
+                ? `<div class="model3d-attached-chip">
+                     <span class="mono">◇ ${esc(item.model3dFile.name)} (${esc(formatFileSize(item.model3dFile.size || 0))})</span>
+                     <button type="button" class="editorial-link" style="font-size:0.7rem;" data-q-clear-glb="${esc(item.queueId)}">Remove</button>
+                   </div>`
+                : ''
+            }
             ${
               angles.length
                 ? `
@@ -2187,7 +2228,7 @@ function renderIntakeQueue() {
                   .join('')}
               </div>
             `
-                : `<p class="edit-acquisition-hint">For 3D sculptures or clay pieces, attach extra photos walked around the piece so visitors can drag to rotate it 360°.</p>`
+                : `<p class="edit-acquisition-hint">Upload extra photos walked around a 3D piece (then generate a 3D model in 1 click after publishing), or attach a .glb scan from Scaniverse / Polycam.</p>`
             }
           </div>
         `;
@@ -2372,6 +2413,7 @@ async function commitIntakeQueue() {
           fullBlob: q.fullBlob,
           thumbBlob: q.thumbBlob,
           angles: q.angles || [],
+          model3dFile: q.model3dFile || null,
           palette: q.palette,
           metadata: {
             container: q.metadata.container,
@@ -3017,14 +3059,143 @@ function applyLiveStudioPreviewToLightbox() {
   }
 }
 
+async function generate3DModelForArtwork(target) {
+  if (!target || state.lightboxGen3dBusy) return;
+  const frames = getArtworkFrames(target);
+  const publicUrls = frames
+    .map((f) => f?.imageSrc || '')
+    .filter((u) => /^https:\/\//i.test(u))
+    .slice(0, 8);
+
+  if (!publicUrls.length) {
+    state.lightboxGen3dErrorCode = 'NO_PUBLIC_IMAGES';
+    state.lightboxGen3dError =
+      'AI 3D reconstruction needs publicly hosted Supabase photos. Publish this artwork on your live Vercel site first, or upload a .glb file directly.';
+    renderLightbox();
+    return;
+  }
+
+  state.lightboxGen3dBusy = true;
+  state.lightboxGen3dError = null;
+  state.lightboxGen3dErrorCode = null;
+  state.lightboxGen3dProgress =
+    publicUrls.length > 1
+      ? `Sending ${publicUrls.length} angles to 3D reconstruction…`
+      : 'Sending photo to 3D reconstruction…';
+  renderLightbox();
+
+  try {
+    const job = await start3DModelGeneration(publicUrls);
+    let modelUrl = '';
+    let fileSize = null;
+    let fileName = 'model.glb';
+    const maxAttempts = 60; // ~2.5 min cap
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      await new Promise((r) => window.setTimeout(r, attempt === 1 ? 2500 : 3000));
+      if (state.lightboxId !== target.id) {
+        // User navigated away; keep polling quietly in background? Better to still finish saving!
+      }
+      const st = await poll3DModelGeneration(job.statusUrl, job.responseUrl);
+      if (st.status === 'FAILED') {
+        throw new Error(st.error || '3D reconstruction failed on fal.ai.');
+      }
+      if (st.status === 'COMPLETED' && st.modelUrl) {
+        modelUrl = st.modelUrl;
+        fileSize = st.fileSize || null;
+        fileName = st.fileName || 'model.glb';
+        break;
+      }
+      if (st.status === 'IN_QUEUE') {
+        const posText = typeof st.queuePosition === 'number' ? ` (#${st.queuePosition + 1} in queue)` : '';
+        state.lightboxGen3dProgress = `Waiting for 3D GPU runner${posText}…`;
+      } else {
+        state.lightboxGen3dProgress = `Reconstructing 3D geometry & texture from ${publicUrls.length} ${publicUrls.length === 1 ? 'photo' : 'angles'} (${attempt * 3}s)…`;
+      }
+      if (state.lightboxId === target.id) renderLightbox();
+    }
+
+    if (!modelUrl) {
+      throw new Error('3D generation timed out waiting for fal.ai. Please try again.');
+    }
+
+    state.lightboxGen3dProgress = 'Downloading .glb mesh & saving to your archive…';
+    if (state.lightboxId === target.id) renderLightbox();
+
+    const oldModelPath = target.metadata?.model3d?.path || null;
+    const year = (target.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+    let storedModel = null;
+    let mimeWarning = null;
+
+    try {
+      const glbBlob = await downloadGenerated3DBlob(modelUrl);
+      storedModel = await uploadArtworkModel3D(target.id, year, glbBlob, {
+        fileName: `${(target.title || 'sculpture').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32) || 'model'}.glb`,
+        fileSize: glbBlob.size || fileSize,
+        source: job.modelId || 'fal-ai/trellis/multi',
+        inputCount: publicUrls.length,
+      });
+    } catch (uploadErr) {
+      if (uploadErr?.code === 'BUCKET_MIME_BLOCKED') {
+        // Still attach temporary fal URL so user sees their 3D model immediately, and explain 1-line SQL fix!
+        mimeWarning =
+          '3D model generated! To store .glb permanently in Supabase, enable model/gltf-binary on your "artworks" bucket (see SQL below).';
+        storedModel = {
+          path: null,
+          url: modelUrl,
+          source: job.modelId || 'fal-ai/trellis/multi',
+          fileName,
+          fileSize,
+          inputCount: publicUrls.length,
+          isTemporaryUrl: true,
+          createdAt: new Date().toISOString(),
+        };
+      } else {
+        throw uploadErr;
+      }
+    }
+
+    const latestTarget = state.artworks.find((a) => a.id === target.id) || target;
+    const nextMeta = { ...(latestTarget.metadata || {}), model3d: storedModel };
+    const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+    if (oldModelPath && storedModel.path && oldModelPath !== storedModel.path) {
+      removeArtworkAngleFiles([oldModelPath]).catch(() => {});
+    }
+    state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+    await ensureModelViewerLoaded().catch(() => {});
+    state.lightboxStageMode = '3d';
+    state.lightboxModelAutoRotate = true;
+    if (mimeWarning) {
+      state.lightboxGen3dErrorCode = 'BUCKET_MIME_BLOCKED';
+      state.lightboxGen3dError = mimeWarning;
+    }
+    renderApp();
+    showToast('3D model ready — drag with your cursor to orbit 360°!');
+  } catch (err) {
+    state.lightboxGen3dErrorCode = err?.code || 'GEN3D_ERROR';
+    state.lightboxGen3dError = err?.message || 'Could not generate 3D model.';
+    showToast(state.lightboxGen3dError);
+  } finally {
+    state.lightboxGen3dBusy = false;
+    state.lightboxGen3dProgress = '';
+    if (state.lightboxId === target.id) renderLightbox();
+  }
+}
+
 function openLightbox(id, startEditing = false) {
   stopTurntableSpin();
   state.lightboxId = id;
   state.lightboxEditing = startEditing && state.auth.isCurator;
   state.lightboxAngleIdx = 0;
+  state.lightboxGen3dError = null;
+  state.lightboxGen3dErrorCode = null;
   state.confirmDeleteId = null;
   const item = getIndexedArtworks().find((x) => x.id === id);
+  const model3d = getArtworkModel3D(item);
+  state.lightboxStageMode = model3d ? '3d' : 'photos';
+  state.lightboxModelAutoRotate = true;
   state.lightboxStudioDraft = state.lightboxEditing ? normalizeStudioSettings(item?.metadata?.studio) : null;
+  if (model3d) ensureModelViewerLoaded().catch(() => {});
   preloadArtworkFrames(getArtworkFrames(item));
   syncPlateUrl(id);
   const overlay = document.getElementById('lightbox-overlay');
@@ -3042,6 +3213,8 @@ function closeLightbox() {
   state.lightboxEditing = false;
   state.lightboxAngleIdx = 0;
   state.lightboxStudioDraft = null;
+  state.lightboxGen3dError = null;
+  state.lightboxGen3dErrorCode = null;
   state.confirmDeleteId = null;
   syncPlateUrl(null);
   const overlay = document.getElementById('lightbox-overlay');
@@ -3056,11 +3229,17 @@ function navigateLightbox(delta) {
   if (idx === -1 || list.length < 2) return;
   stopTurntableSpin();
   const next = list[(idx + delta + list.length) % list.length];
+  const model3d = getArtworkModel3D(next);
   state.lightboxId = next.id;
   state.lightboxEditing = false;
+  state.lightboxStageMode = model3d ? '3d' : 'photos';
+  state.lightboxModelAutoRotate = true;
   state.lightboxAngleIdx = 0;
   state.lightboxStudioDraft = null;
+  state.lightboxGen3dError = null;
+  state.lightboxGen3dErrorCode = null;
   state.confirmDeleteId = null;
+  if (model3d) ensureModelViewerLoaded().catch(() => {});
   preloadArtworkFrames(getArtworkFrames(next));
   syncPlateUrl(next.id);
   renderLightbox();
@@ -3078,13 +3257,42 @@ function renderLightbox() {
   const pos = list.findIndex((x) => x.id === item.id);
   const acq = item.acquisition;
   const frames = getArtworkFrames(item);
-  const isTurntable = frames.length > 1;
+  const model3d = getArtworkModel3D(item);
+  const showing3D = Boolean(model3d && state.lightboxStageMode === '3d');
+  if (showing3D) ensureModelViewerLoaded().catch(() => {});
+
+  const isTurntable = !showing3D && frames.length > 1;
   const safeAngleIdx = Math.min(Math.max(0, state.lightboxAngleIdx || 0), frames.length - 1);
   state.lightboxAngleIdx = safeAngleIdx;
   const activeFrame = frames[safeAngleIdx] || frames[0];
   const activeDeg = isTurntable ? Math.round((safeAngleIdx / frames.length) * 360) : 0;
 
   const activeStudio = state.lightboxEditing && state.lightboxStudioDraft ? state.lightboxStudioDraft : item.metadata?.studio;
+
+  const stageModeSwitchHtml = model3d
+    ? `
+      <div class="stage-mode-switch" role="tablist" aria-label="Switch between 3D model and photos">
+        <button type="button" class="stage-mode-pill ${showing3D ? 'is-active' : ''}" data-lb-stage-mode="3d">◇ 3D Model</button>
+        <button type="button" class="stage-mode-pill ${!showing3D ? 'is-active' : ''}" data-lb-stage-mode="photos">Photos${frames.length > 1 ? ` (${frames.length})` : ''}</button>
+      </div>
+    `
+    : '';
+
+  const model3dDockHtml = showing3D
+    ? `
+      <div class="turntable-dock" aria-label="Interactive 3D model controls">
+        <div class="turntable-dock-left">
+          <button class="turntable-spin-btn ${state.lightboxModelAutoRotate ? 'is-spinning' : ''}" type="button" data-lb-toggle-3d-rotate>
+            <span aria-hidden="true">${state.lightboxModelAutoRotate ? '⏸' : '↻'}</span> ${state.lightboxModelAutoRotate ? 'Pause Spin' : 'Auto-Rotate'}
+          </button>
+          <button class="studio-action-pill" type="button" data-lb-reset-3d-view title="Reset camera angle & zoom">⌖ Reset View</button>
+        </div>
+        <span class="mono model3d-dock-meta">
+          ${model3d.inputCount ? `3D MESH · ${model3d.inputCount} ANGLES` : 'INTERACTIVE 3D MESH'}
+        </span>
+      </div>
+    `
+    : '';
 
   const turntableDockHtml = isTurntable
     ? `
@@ -3135,9 +3343,39 @@ function renderLightbox() {
     `
     : '';
 
-  const stageHtml = `
-    <div class="lightbox-stage">
-      <div class="lightbox-image-area protected-media${isTurntable ? ' is-turntable' : ''}">
+  const stageMainHtml = showing3D
+    ? `
+      <div class="lightbox-3d-area">
+        <div class="turntable-hint-pill">
+          <span class="turntable-spin-glyph" aria-hidden="true">◇</span>
+          <span>Drag to orbit 360° · Scroll to zoom</span>
+        </div>
+        ${stageModeSwitchHtml}
+        <model-viewer
+          id="lb-model-viewer"
+          class="lightbox-model-viewer"
+          src="${esc(model3d.url)}"
+          poster="${esc(item.imageSrc)}"
+          alt="${esc(item.title)} — Interactive 3D sculpture"
+          camera-controls
+          touch-action="pan-y"
+          ${state.lightboxModelAutoRotate ? 'auto-rotate' : ''}
+          auto-rotate-delay="1400"
+          rotation-per-second="22deg"
+          shadow-intensity="1.12"
+          shadow-softness="0.88"
+          environment-image="neutral"
+          exposure="1.05"
+          tone-mapping="neutral"
+          interaction-prompt="auto"
+          ar
+          ar-modes="webxr scene-viewer quick-look"
+        ></model-viewer>
+      </div>
+      ${model3dDockHtml}
+    `
+    : `
+      <div class="lightbox-image-area protected-media${isTurntable ? ' is-turntable' : ''}${model3d ? ' has-mode-switch' : ''}">
         ${
           isTurntable
             ? `<div class="turntable-hint-pill" aria-live="polite">
@@ -3146,14 +3384,20 @@ function renderLightbox() {
                </div>`
             : ''
         }
+        ${stageModeSwitchHtml}
         <div class="lightbox-frame-mount">
           <img id="lb-stage-img" ${studioImgAttrs(item, activeStudio)} src="${esc(activeFrame.imageSrc)}" alt="${esc(item.title)}" draggable="false" />
         </div>
         <span class="img-protect-shield" aria-hidden="true"></span>
       </div>
       ${turntableDockHtml}
+    `;
+
+  const stageHtml = `
+    <div class="lightbox-stage">
+      ${stageMainHtml}
       <div class="lightbox-stage-bar">
-        <span>${pos >= 0 ? `PLATE ${pos + 1} / ${list.length}` : esc(item.call.full)}${isTurntable ? ` · 3D (${frames.length} ANGLES)` : ''}</span>
+        <span>${pos >= 0 ? `PLATE ${pos + 1} / ${list.length}` : esc(item.call.full)}${model3d ? ' · 3D MODEL' : frames.length > 1 ? ` · 3D (${frames.length} ANGLES)` : ''}</span>
         <div style="display:flex;gap:0.4rem;align-items:center;">
           <button class="btn btn-sm" type="button" data-lb-nav="-1" ${list.length < 2 ? 'disabled' : ''}>← Prev</button>
           <button class="btn btn-sm" type="button" data-lb-nav="1" ${list.length < 2 ? 'disabled' : ''}>Next →</button>
@@ -3175,6 +3419,8 @@ function renderLightbox() {
         : '';
     const defaultPricePlain = Math.round(Number(acq?.defaultPrice || 5000)).toLocaleString('en-US');
     const customSoldVal = item.metadata?.customSold === true ? 'sold' : item.metadata?.customSold === false ? 'available' : 'auto';
+    const sqlBucketSnippet = `update storage.buckets set file_size_limit = 52428800, allowed_mime_types = array['image/jpeg','image/png','image/webp','image/gif','model/gltf-binary','application/octet-stream'] where id = 'artworks';`;
+
     panel.innerHTML = `
       ${stageHtml}
       <div class="lightbox-side">
@@ -3187,6 +3433,110 @@ function renderLightbox() {
           <div class="field">
             <label>Title</label>
             <input class="input" name="title" value="${esc(item.title)}" required />
+          </div>
+
+          <div class="edit-model3d-box">
+            <div class="edit-acquisition-head">
+              <span class="mono edit-acquisition-label">INTERACTIVE 3D MODEL (.GLB)</span>
+              ${
+                model3d
+                  ? `<button type="button" class="editorial-link edit-reset-acq" style="color:var(--danger);" data-lb-remove-3d>Remove 3D</button>`
+                  : ''
+              }
+            </div>
+            ${
+              model3d
+                ? `<div class="model3d-status-row">
+                     <span class="source-badge is-high">◇ 3D MODEL ACTIVE</span>
+                     <span class="mono" style="font-size:0.68rem;color:var(--ink-muted);">
+                       ${esc(model3d.fileName)}${model3d.fileSize ? ` · ${esc(formatFileSize(model3d.fileSize))}` : ''}
+                     </span>
+                   </div>`
+                : ''
+            }
+            <div class="edit-studio-bake-row">
+              <button
+                type="button"
+                class="studio-action-pill is-highlight"
+                data-lb-generate-3d
+                ${state.lightboxGen3dBusy || state.lightboxGlbBusy ? 'disabled' : ''}
+              >
+                ${
+                  state.lightboxGen3dBusy
+                    ? 'Generating 3D…'
+                    : model3d
+                    ? `✦ Regenerate 3D (${frames.length} ${frames.length === 1 ? 'photo' : 'angles'})`
+                    : `✦ Generate 3D Model (${frames.length} ${frames.length === 1 ? 'photo' : 'angles'})`
+                }
+              </button>
+              <label class="studio-action-pill is-file-trigger ${state.lightboxGlbBusy ? 'is-busy' : ''}" title="Upload a .glb 3D scan from iPhone Scaniverse or Polycam">
+                ${state.lightboxGlbBusy ? 'Uploading .glb…' : '↑ Upload .glb Scan'}
+                <input type="file" class="sr-only" accept=".glb,model/gltf-binary" data-lb-upload-glb ${state.lightboxGlbBusy || state.lightboxGen3dBusy ? 'disabled' : ''} />
+              </label>
+            </div>
+            ${
+              state.lightboxGen3dBusy && state.lightboxGen3dProgress
+                ? `<div class="model3d-progress-bar">
+                     <span class="model3d-spinner" aria-hidden="true"></span>
+                     <span>${esc(state.lightboxGen3dProgress)}</span>
+                   </div>`
+                : ''
+            }
+            ${
+              state.lightboxGen3dError
+                ? `<div class="model3d-error-note">
+                     <div>${esc(state.lightboxGen3dError)}</div>
+                     ${
+                       state.lightboxGen3dErrorCode === 'BUCKET_MIME_BLOCKED'
+                         ? `<code class="model3d-sql-code">${esc(sqlBucketSnippet)}</code>`
+                         : ''
+                     }
+                   </div>`
+                : `<p class="edit-acquisition-hint">
+                     ${
+                       frames.length >= 2
+                         ? `Ready to build a draggable 3D mesh from all ${frames.length} uploaded angles via fal.ai Trellis, or upload an iPhone Scaniverse / Polycam .glb file.`
+                         : 'Tip: Add 2–4 angle photos below for best multi-view 3D reconstruction, or upload a .glb scan directly from Scaniverse / Polycam.'
+                     }
+                   </p>`
+            }
+          </div>
+
+          <div class="edit-angles-box">
+            <div class="edit-acquisition-head">
+              <span class="mono edit-acquisition-label">3D TURNTABLE ANGLES (${frames.length})</span>
+              <label class="studio-action-pill is-file-trigger ${state.lightboxAnglesBusy ? 'is-busy' : ''}">
+                ${state.lightboxAnglesBusy ? 'Uploading…' : '+ Add Angles'}
+                <input type="file" class="sr-only" multiple accept="image/*,.heic,.heif" data-lb-add-angles ${state.lightboxAnglesBusy ? 'disabled' : ''} />
+              </label>
+            </div>
+            ${
+              extraAngles.length
+                ? `
+              <div class="angle-filmstrip">
+                <div class="angle-chip is-cover">
+                  <img src="${esc(item.thumbSrc || item.imageSrc)}" alt="Cover angle" />
+                  <span class="angle-chip-num">1</span>
+                </div>
+                ${extraAngles
+                  .map(
+                    (a, aIdx) => `
+                  <div class="angle-chip">
+                    <img src="${esc(a.thumbSrc || a.imageSrc)}" alt="Angle ${aIdx + 2}" />
+                    <span class="angle-chip-num">${aIdx + 2}</span>
+                    <div class="angle-chip-ctrls">
+                      ${aIdx > 0 ? `<button type="button" data-lb-move-angle="${aIdx}" data-dir="-1" title="Move earlier">‹</button>` : ''}
+                      ${aIdx < extraAngles.length - 1 ? `<button type="button" data-lb-move-angle="${aIdx}" data-dir="1" title="Move later">›</button>` : ''}
+                      <button type="button" data-lb-del-angle="${aIdx}" title="Remove angle">✕</button>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            `
+                : `<p class="edit-acquisition-hint">Upload extra photos walked around a 3D piece to power multi-view 3D generation and 360° photo rotation.</p>`
+            }
           </div>
 
           <div class="edit-studio-box">
@@ -3236,43 +3586,6 @@ function renderLightbox() {
                 ↻ Rotate 90°
               </button>
             </div>
-          </div>
-
-          <div class="edit-angles-box">
-            <div class="edit-acquisition-head">
-              <span class="mono edit-acquisition-label">3D TURNTABLE ANGLES (${frames.length})</span>
-              <label class="studio-action-pill is-file-trigger ${state.lightboxAnglesBusy ? 'is-busy' : ''}">
-                ${state.lightboxAnglesBusy ? 'Uploading…' : '+ Add Angles'}
-                <input type="file" class="sr-only" multiple accept="image/*,.heic,.heif" data-lb-add-angles ${state.lightboxAnglesBusy ? 'disabled' : ''} />
-              </label>
-            </div>
-            ${
-              extraAngles.length
-                ? `
-              <div class="angle-filmstrip">
-                <div class="angle-chip is-cover">
-                  <img src="${esc(item.thumbSrc || item.imageSrc)}" alt="Cover angle" />
-                  <span class="angle-chip-num">1</span>
-                </div>
-                ${extraAngles
-                  .map(
-                    (a, aIdx) => `
-                  <div class="angle-chip">
-                    <img src="${esc(a.thumbSrc || a.imageSrc)}" alt="Angle ${aIdx + 2}" />
-                    <span class="angle-chip-num">${aIdx + 2}</span>
-                    <div class="angle-chip-ctrls">
-                      ${aIdx > 0 ? `<button type="button" data-lb-move-angle="${aIdx}" data-dir="-1" title="Move earlier">‹</button>` : ''}
-                      ${aIdx < extraAngles.length - 1 ? `<button type="button" data-lb-move-angle="${aIdx}" data-dir="1" title="Move later">›</button>` : ''}
-                      <button type="button" data-lb-del-angle="${aIdx}" title="Remove angle">✕</button>
-                    </div>
-                  </div>
-                `
-                  )
-                  .join('')}
-              </div>
-            `
-                : `<p class="edit-acquisition-hint">Upload extra photos from around a 3D piece so visitors can drag to rotate it 360°.</p>`
-            }
           </div>
 
           <div class="edit-acquisition-box">
@@ -4403,6 +4716,21 @@ function bindEvents() {
       if (files?.length) await addAnglesToIntakeItem(addAnglesQid, files);
       return;
     }
+    const addGlbQid = e.target.dataset.qAddGlb;
+    if (addGlbQid) {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (file) {
+        const it = state.intakeQueue.find((x) => x.queueId === addGlbQid);
+        if (it) {
+          it.model3dFile = file;
+          if (it.medium === 'Tempera & Acrylic') it.medium = 'Clay & 3D Object';
+          renderIntakeQueue();
+          showToast(`Attached 3D scan "${file.name}".`);
+        }
+      }
+      return;
+    }
     const field = e.target.dataset.qField, qid = e.target.dataset.qid;
     if (!field || !qid) return;
     const item = state.intakeQueue.find((x) => x.queueId === qid);
@@ -4413,6 +4741,16 @@ function bindEvents() {
   intakeQueueEl.addEventListener('click', async (e) => {
     if (e.target.closest('#combine-3d-queue-btn')) {
       combineIntakeQueueInto3D();
+      return;
+    }
+
+    const clearGlbBtn = e.target.closest('[data-q-clear-glb]');
+    if (clearGlbBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === clearGlbBtn.dataset.qClearGlb);
+      if (it) {
+        it.model3dFile = null;
+        renderIntakeQueue();
+      }
       return;
     }
 
@@ -4771,6 +5109,65 @@ function bindEvents() {
       return;
     }
 
+    const stageModeBtn = e.target.closest('[data-lb-stage-mode]');
+    if (stageModeBtn) {
+      stopTurntableSpin();
+      state.lightboxStageMode = stageModeBtn.dataset.lbStageMode === 'photos' ? 'photos' : '3d';
+      renderLightbox();
+      return;
+    }
+
+    if (e.target.closest('[data-lb-toggle-3d-rotate]')) {
+      state.lightboxModelAutoRotate = !state.lightboxModelAutoRotate;
+      const mv = document.getElementById('lb-model-viewer');
+      if (mv) mv.autoRotate = state.lightboxModelAutoRotate;
+      const btn = e.target.closest('[data-lb-toggle-3d-rotate]');
+      if (btn) {
+        btn.classList.toggle('is-spinning', state.lightboxModelAutoRotate);
+        btn.innerHTML = `<span aria-hidden="true">${state.lightboxModelAutoRotate ? '⏸' : '↻'}</span> ${state.lightboxModelAutoRotate ? 'Pause Spin' : 'Auto-Rotate'}`;
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-reset-3d-view]')) {
+      const mv = document.getElementById('lb-model-viewer');
+      if (mv) {
+        mv.cameraOrbit = 'auto auto auto';
+        mv.fieldOfView = 'auto';
+        if (typeof mv.jumpCameraToGoal === 'function') mv.jumpCameraToGoal();
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-generate-3d]') && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (target) await generate3DModelForArtwork(target);
+      return;
+    }
+
+    if (e.target.closest('[data-lb-remove-3d]') && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      const oldPath = target?.metadata?.model3d?.path || null;
+      if (target) {
+        try {
+          const nextMeta = { ...(target.metadata || {}) };
+          delete nextMeta.model3d;
+          const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+          if (oldPath) removeArtworkAngleFiles([oldPath]).catch(() => {});
+          state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+          state.lightboxStageMode = 'photos';
+          state.lightboxGen3dError = null;
+          state.lightboxGen3dErrorCode = null;
+          renderApp();
+          renderLightbox();
+          showToast('Removed 3D model.');
+        } catch (err) {
+          showToast(err?.message || 'Could not remove 3D model.');
+        }
+      }
+      return;
+    }
+
     const angleStepBtn = e.target.closest('[data-lb-angle-step]');
     if (angleStepBtn) {
       stopTurntableSpin();
@@ -5013,6 +5410,47 @@ function bindEvents() {
       const form = e.target.closest('#lb-edit-form');
       const modeInput = form?.querySelector('input[name="customSoldMode"]');
       if (modeInput) modeInput.value = e.target.value === 'sold' ? 'sold' : 'available';
+      return;
+    }
+
+    if (e.target.matches('[data-lb-upload-glb]') && state.auth.isCurator) {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file || state.lightboxGlbBusy) return;
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target) return;
+
+      state.lightboxGlbBusy = true;
+      state.lightboxGen3dError = null;
+      state.lightboxGen3dErrorCode = null;
+      renderLightbox();
+      try {
+        const oldPath = target.metadata?.model3d?.path || null;
+        const year = (target.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+        const uploadedModel = await uploadArtworkModel3D(target.id, year, file, {
+          fileName: file.name,
+          fileSize: file.size,
+          source: 'upload',
+        });
+        const nextMeta = { ...(target.metadata || {}), model3d: uploadedModel };
+        const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+        if (oldPath && uploadedModel.path && oldPath !== uploadedModel.path) {
+          removeArtworkAngleFiles([oldPath]).catch(() => {});
+        }
+        state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+        await ensureModelViewerLoaded().catch(() => {});
+        state.lightboxStageMode = '3d';
+        state.lightboxModelAutoRotate = true;
+        renderApp();
+        showToast(`Uploaded 3D model "${file.name}" — drag to orbit 360°!`);
+      } catch (err) {
+        state.lightboxGen3dErrorCode = err?.code || 'GLB_UPLOAD_ERROR';
+        state.lightboxGen3dError = err?.message || 'Could not upload .glb 3D model.';
+        showToast(state.lightboxGen3dError);
+      } finally {
+        state.lightboxGlbBusy = false;
+        renderLightbox();
+      }
       return;
     }
 

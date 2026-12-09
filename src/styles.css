@@ -4918,6 +4918,208 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
   color: #000000;
 }
 
+/* ==========================================================================
+   Interactive True 3D Model Viewer (<model-viewer>) & 3D Generator UI
+   ========================================================================== */
+
+.badge-360.is-true-3d {
+  background: var(--accent);
+  color: #000000;
+  border-color: #000000;
+}
+
+.cosmos-plate:hover .badge-360.is-true-3d,
+.plate-frame:hover .badge-360.is-true-3d,
+.shelf-card:hover .badge-360.is-true-3d {
+  background: #000000;
+  color: var(--accent);
+}
+
+.lightbox-image-area.has-mode-switch {
+  position: relative;
+  padding-top: 3.25rem;
+}
+
+.lightbox-3d-area {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 360px;
+  height: 54vh;
+  height: 54dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 3.1rem;
+}
+
+@media (min-width: 900px) {
+  .lightbox-3d-area {
+    height: 100%;
+    min-height: 440px;
+    padding-top: 3.25rem;
+  }
+}
+
+.lightbox-model-viewer {
+  width: 100%;
+  height: 100%;
+  display: block;
+  background-color: transparent;
+  --poster-color: transparent;
+  --progress-bar-color: var(--accent);
+  --progress-bar-height: 3px;
+  outline: none;
+}
+
+.stage-mode-switch {
+  position: absolute;
+  top: 0.85rem;
+  right: 0.9rem;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--rule-strong);
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.stage-mode-pill {
+  padding: 0.24rem 0.68rem;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 0.69rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.15;
+  color: var(--ink);
+  transition: background-color 0.16s var(--ease), color 0.16s var(--ease);
+}
+
+.stage-mode-pill:hover:not(.is-active) {
+  background: var(--accent);
+  color: #000000;
+}
+
+.stage-mode-pill.is-active {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.model3d-dock-meta {
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+
+.edit-model3d-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.85rem 0.92rem;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  border-radius: 1rem;
+}
+
+.model3d-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.6rem;
+}
+
+.model3d-attached-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.42rem 0.72rem;
+  border-radius: 999px;
+  border: 1px solid var(--rule-strong);
+  background: var(--accent-soft);
+  font-size: 0.72rem;
+  color: var(--ink);
+}
+
+.model3d-progress-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.55rem 0.78rem;
+  border-radius: 0.8rem;
+  border: 1px solid var(--rule-strong);
+  background: var(--accent-soft);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--ink);
+}
+
+@keyframes spin3d {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.model3d-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid var(--rule-strong);
+  border-top-color: var(--accent);
+  flex-shrink: 0;
+  animation: spin3d 0.8s linear infinite;
+}
+
+.model3d-error-note {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.65rem 0.78rem;
+  border-radius: 0.85rem;
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--rule-strong));
+  background: var(--danger-soft);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.model3d-sql-code {
+  display: block;
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--rule-strong);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  line-height: 1.4;
+  color: var(--ink);
+  word-break: break-all;
+  user-select: all;
+}
+
+@media (max-width: 600px) {
+  .lightbox-3d-area {
+    padding-top: 5.2rem;
+  }
+
+  .lightbox-image-area.is-turntable.has-mode-switch {
+    padding-top: 5.2rem;
+  }
+
+  .stage-mode-switch {
+    top: 2.95rem;
+    left: 0.9rem;
+    right: auto;
+  }
+}
+
+
 
 
 
