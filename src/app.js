@@ -119,6 +119,20 @@ function formatUsdPrice(amount) {
   return `$${Math.round(Number(amount) || 0).toLocaleString('en-US')}`;
 }
 
+function parseUsdPriceInput(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return { empty: true, valid: true, value: null };
+  const cleaned = trimmed.replace(/[$,\s]/g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
+    return { empty: false, valid: false, value: null };
+  }
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 0) {
+    return { empty: false, valid: false, value: null };
+  }
+  return { empty: false, valid: true, value: Math.round(num) };
+}
+
 function getDefaultArtworkPrice(item) {
   // Deterministic $100-increment gallery price spanning [$2,000, $37,000]
   const steps = Math.floor((GALLERY_PRICE_MAX - GALLERY_PRICE_MIN) / 100) + 1; // 351 steps
@@ -135,29 +149,27 @@ function attachAcquisitions(indexed) {
       ? Math.min(total - 1, Math.max(1, Math.round(total * 0.38)))
       : 0;
 
-  let manualSoldCount = 0;
-  const autoCandidates = [];
-
-  for (const item of indexed) {
-    const metaSold = item.metadata?.customSold;
-    if (metaSold === true) manualSoldCount += 1;
-    else if (metaSold !== false) autoCandidates.push(item);
-  }
-
-  autoCandidates.sort((a, b) => hashSeed(`sold:${a.id}`) - hashSeed(`sold:${b.id}`));
-  const autoSoldIds = new Set(
-    autoCandidates.slice(0, Math.max(0, targetSold - manualSoldCount)).map((x) => x.id)
+  // Compute the deterministic 38-piece baseline SOLD set across all works first,
+  // so toggling one work's customSold override never flips a different artwork.
+  const baselineCandidates = [...indexed].sort(
+    (a, b) => hashSeed(`sold:${a.id}`) - hashSeed(`sold:${b.id}`)
   );
+  const autoSoldIds = new Set(baselineCandidates.slice(0, targetSold).map((x) => x.id));
 
   return indexed.map((item) => {
     const rawCustomPrice = item.metadata?.customPrice;
-    const hasCustomPrice = rawCustomPrice !== null && rawCustomPrice !== undefined && rawCustomPrice !== '' && Number.isFinite(Number(rawCustomPrice));
+    const hasCustomPrice =
+      rawCustomPrice !== null &&
+      rawCustomPrice !== undefined &&
+      rawCustomPrice !== '' &&
+      Number.isFinite(Number(rawCustomPrice));
     const defaultPrice = getDefaultArtworkPrice(item);
     const price = hasCustomPrice ? Math.max(0, Math.round(Number(rawCustomPrice))) : defaultPrice;
 
+    const defaultSold = autoSoldIds.has(item.id);
     const metaSold = item.metadata?.customSold;
     const isCustomSold = typeof metaSold === 'boolean';
-    const sold = isCustomSold ? metaSold : autoSoldIds.has(item.id);
+    const sold = isCustomSold ? metaSold : defaultSold;
 
     return {
       ...item,
@@ -166,6 +178,7 @@ function attachAcquisitions(indexed) {
         defaultPrice,
         priceFormatted: formatUsdPrice(price),
         sold,
+        defaultSold,
         isCustomPrice: hasCustomPrice,
         isCustomSold,
       },
@@ -1628,6 +1641,8 @@ async function handleIncomingFiles(fileList) {
       subject: defaultSubj,
       medium: 'Tempera & Acrylic',
       paper: '',
+      customPrice: '',
+      customSold: 'available',
       story: meta.embeddedDescription || '',
       tagsText: '',
       imageSrc: visuals.dataUrl,
@@ -1780,6 +1795,29 @@ function renderIntakeQueue() {
                 <label>Paper / Format (optional)</label>
                 <input class="input" type="text" data-q-field="paper" data-qid="${esc(item.queueId)}" value="${esc(item.paper)}" placeholder="e.g. Sketchbook 9 × 12 in" />
               </div>
+              <div class="field">
+                <label>Price (USD, optional)</label>
+                <div class="price-input-wrap">
+                  <span class="price-prefix" aria-hidden="true">$</span>
+                  <input
+                    class="input mono"
+                    type="text"
+                    inputmode="numeric"
+                    data-q-field="customPrice"
+                    data-qid="${esc(item.queueId)}"
+                    value="${esc(item.customPrice || '')}"
+                    placeholder="Auto (2,000–37,000)"
+                  />
+                </div>
+              </div>
+              <div class="field">
+                <label>Availability</label>
+                <select class="select" data-q-field="customSold" data-qid="${esc(item.queueId)}">
+                  <option value="available" ${(item.customSold || 'available') === 'available' ? 'selected' : ''}>Available for Sale</option>
+                  <option value="sold" ${item.customSold === 'sold' ? 'selected' : ''}>Sold (Private Collection)</option>
+                  <option value="auto" ${item.customSold === 'auto' ? 'selected' : ''}>Auto</option>
+                </select>
+              </div>
               <div class="field is-full">
                 <label>Story or Quote (optional)</label>
                 <textarea class="textarea" data-q-field="story" data-qid="${esc(item.queueId)}" placeholder="What did he say about it? Where was it made?">${esc(item.story)}</textarea>
@@ -1819,6 +1857,15 @@ function renderIntakeQueue() {
 
 async function commitIntakeQueue() {
   if (!state.intakeQueue.length || state.publishing) return;
+
+  for (const q of state.intakeQueue) {
+    const parsedPrice = parseUsdPriceInput(q.customPrice || '');
+    if (!parsedPrice.valid) {
+      showToast(`Invalid price "${q.customPrice}" on "${q.title || 'Untitled'}". Enter a whole dollar amount like 2,500.`);
+      return;
+    }
+  }
+
   state.publishing = true;
   const total = state.intakeQueue.length;
   renderIntakeQueue();
@@ -1829,6 +1876,8 @@ async function commitIntakeQueue() {
   try {
     for (let i = 0; i < state.intakeQueue.length; i += 1) {
       const q = state.intakeQueue[i];
+      const parsedPrice = parseUsdPriceInput(q.customPrice || '');
+      const soldChoice = q.customSold || 'available';
       statusEl.textContent = isCloudConfigured
         ? `Uploading ${i + 1} of ${total} to cloud storage…`
         : `Saving ${i + 1} of ${total}…`;
@@ -1865,6 +1914,8 @@ async function commitIntakeQueue() {
             colorSpace: q.metadata.colorSpace,
             orientation: q.metadata.orientation,
             gps: q.metadata.gps,
+            ...(parsedPrice.value !== null ? { customPrice: parsedPrice.value } : {}),
+            ...(soldChoice === 'sold' ? { customSold: true } : soldChoice === 'available' ? { customSold: false } : {}),
             ...(q.metadata.driveFileId ? { driveFileId: q.metadata.driveFileId } : {}),
             ...(q.metadata.driveFolderId ? { driveFolderId: q.metadata.driveFolderId } : {}),
             ...(q.metadata.source ? { source: q.metadata.source } : {}),
@@ -2090,6 +2141,8 @@ async function downloadAndExamineDriveFile(driveFile) {
     subject: defaultSubj,
     medium: 'Tempera & Acrylic',
     paper: '',
+    customPrice: '',
+    customSold: 'available',
     story: driveFile.description || meta.embeddedDescription || '',
     tagsText: '',
     imageSrc: visuals.dataUrl,
@@ -2391,6 +2444,11 @@ function renderDrivePanel() {
 // Plate Lightbox, Direct Sharing & Collector Acquisition Inquiry
 // ============================================================================
 
+function setLightboxScrollLock(locked) {
+  document.documentElement.classList.toggle('is-lightbox-open', locked);
+  document.body.classList.toggle('is-lightbox-open', locked);
+}
+
 function openLightbox(id, startEditing = false) {
   state.lightboxId = id;
   state.lightboxEditing = startEditing && state.auth.isCurator;
@@ -2399,7 +2457,10 @@ function openLightbox(id, startEditing = false) {
   const overlay = document.getElementById('lightbox-overlay');
   overlay.classList.add('is-open');
   overlay.setAttribute('aria-hidden', 'false');
+  setLightboxScrollLock(true);
   renderLightbox();
+  const panel = document.getElementById('lightbox-panel');
+  if (panel) panel.scrollTop = 0;
 }
 
 function closeLightbox() {
@@ -2410,6 +2471,7 @@ function closeLightbox() {
   const overlay = document.getElementById('lightbox-overlay');
   overlay.classList.remove('is-open');
   overlay.setAttribute('aria-hidden', 'true');
+  setLightboxScrollLock(false);
 }
 
 function navigateLightbox(delta) {
@@ -2422,6 +2484,8 @@ function navigateLightbox(delta) {
   state.confirmDeleteId = null;
   syncPlateUrl(next.id);
   renderLightbox();
+  const panel = document.getElementById('lightbox-panel');
+  if (panel) panel.scrollTop = 0;
 }
 
 function renderLightbox() {
@@ -2442,16 +2506,21 @@ function renderLightbox() {
       </div>
       <div class="lightbox-stage-bar">
         <span>${pos >= 0 ? `PLATE ${pos + 1} / ${list.length}` : esc(item.call.full)}</span>
-        <div style="display:flex;gap:0.4rem;">
+        <div style="display:flex;gap:0.4rem;align-items:center;">
           <button class="btn btn-sm" type="button" data-lb-nav="-1" ${list.length < 2 ? 'disabled' : ''}>← Prev</button>
           <button class="btn btn-sm" type="button" data-lb-nav="1" ${list.length < 2 ? 'disabled' : ''}>Next →</button>
+          <button class="btn btn-ghost btn-sm lb-mobile-close" type="button" data-lb-close aria-label="Close lightbox">✕</button>
         </div>
       </div>
     </div>
   `;
 
   if (state.lightboxEditing && isCurator) {
-    const customPriceVal = item.metadata?.customPrice != null && item.metadata?.customPrice !== '' ? item.metadata.customPrice : '';
+    const customPriceDisplay =
+      item.metadata?.customPrice != null && item.metadata?.customPrice !== '' && Number.isFinite(Number(item.metadata.customPrice))
+        ? Math.round(Number(item.metadata.customPrice)).toLocaleString('en-US')
+        : '';
+    const defaultPricePlain = Math.round(Number(acq?.defaultPrice || 5000)).toLocaleString('en-US');
     const customSoldVal = item.metadata?.customSold === true ? 'sold' : item.metadata?.customSold === false ? 'available' : 'auto';
     panel.innerHTML = `
       ${stageHtml}
@@ -2466,6 +2535,52 @@ function renderLightbox() {
             <label>Title</label>
             <input class="input" name="title" value="${esc(item.title)}" required />
           </div>
+
+          <div class="edit-acquisition-box">
+            <div class="edit-acquisition-head">
+              <span class="mono edit-acquisition-label">GALLERY PRICING &amp; STATUS</span>
+              ${
+                acq?.isCustomPrice || acq?.isCustomSold
+                  ? `<button type="button" class="editorial-link edit-reset-acq" data-reset-edit-acq data-default-sold="${acq?.defaultSold ? 'sold' : 'available'}">Reset to auto</button>`
+                  : ''
+              }
+            </div>
+            <div class="intake-grid">
+              <div class="field">
+                <label for="lb-edit-price">Price (USD)</label>
+                <div class="price-input-wrap">
+                  <span class="price-prefix" aria-hidden="true">$</span>
+                  <input
+                    id="lb-edit-price"
+                    class="input mono"
+                    type="text"
+                    inputmode="numeric"
+                    name="customPrice"
+                    value="${esc(customPriceDisplay)}"
+                    placeholder="${esc(defaultPricePlain)} (auto)"
+                  />
+                </div>
+              </div>
+              <div class="field">
+                <label>Availability</label>
+                <div class="status-segmented" role="radiogroup" aria-label="Artwork availability">
+                  <label class="status-seg-opt">
+                    <input type="radio" name="customSoldChoice" value="available" ${!acq?.sold ? 'checked' : ''} />
+                    <span class="status-seg-pill is-avail"><span class="avail-dot" aria-hidden="true"></span>Available</span>
+                  </label>
+                  <label class="status-seg-opt">
+                    <input type="radio" name="customSoldChoice" value="sold" ${acq?.sold ? 'checked' : ''} />
+                    <span class="status-seg-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>Sold</span>
+                  </label>
+                </div>
+                <input type="hidden" name="customSoldMode" value="${esc(customSoldVal)}" />
+              </div>
+            </div>
+            <p class="edit-acquisition-hint">
+              Leave price blank for auto (${esc(formatUsdPrice(acq?.defaultPrice || 5000))}), or type any dollar amount (e.g. 2,500).
+            </p>
+          </div>
+
           <div class="intake-grid">
             <div class="field">
               <label>Date Made</label>
@@ -2477,18 +2592,6 @@ function renderLightbox() {
                 ${getSortedSubjects()
                   .map((s) => `<option value="${esc(s.id)}" ${item.call.subjectId === s.id ? 'selected' : ''}>x${esc(s.code)} — ${esc(s.label)}</option>`)
                   .join('')}
-              </select>
-            </div>
-            <div class="field">
-              <label>Price (USD)</label>
-              <input class="input mono" type="number" name="customPrice" min="0" step="100" value="${esc(customPriceVal)}" placeholder="Auto (${esc(acq ? acq.defaultPrice : 5000)})" />
-            </div>
-            <div class="field">
-              <label>Availability</label>
-              <select class="select" name="customSold">
-                <option value="auto" ${customSoldVal === 'auto' ? 'selected' : ''}>Auto (${acq?.sold ? 'Sold' : 'Available'})</option>
-                <option value="available" ${customSoldVal === 'available' ? 'selected' : ''}>Available for Sale</option>
-                <option value="sold" ${customSoldVal === 'sold' ? 'selected' : ''}>Sold (Private Collection)</option>
               </select>
             </div>
             <div class="field">
@@ -2519,6 +2622,25 @@ function renderLightbox() {
   }
 
   const meta = item.metadata || {};
+  const curatorAcqControls = isCurator
+    ? `
+      <div class="acquisition-curator-bar">
+        <button
+          class="btn btn-sm acquisition-curator-toggle ${acq?.sold ? 'is-available-action' : 'is-sold-action'}"
+          type="button"
+          data-toggle-sold="${esc(item.id)}"
+        >
+          ${
+            acq?.sold
+              ? `<span class="avail-dot" aria-hidden="true"></span>Mark Available`
+              : `<span class="sold-dot" aria-hidden="true"></span>Mark as Sold`
+          }
+        </button>
+        <button class="btn btn-sm btn-ghost" type="button" data-lb-start-edit="price">Edit Price &amp; Info</button>
+      </div>
+    `
+    : '';
+
   const acquisitionHtml = acq?.sold
     ? `
       <div class="acquisition-card is-sold">
@@ -2528,6 +2650,7 @@ function renderLightbox() {
         </div>
         <p class="acquisition-note">Acquired · Held in private collection</p>
         <button class="btn btn-sm acquisition-btn" type="button" data-open-inquiry="${esc(item.id)}">Inquire About Similar Works</button>
+        ${curatorAcqControls}
       </div>
     `
     : `
@@ -2538,6 +2661,7 @@ function renderLightbox() {
         </div>
         <p class="acquisition-note">Original work · Available for private acquisition</p>
         <button class="btn btn-primary acquisition-btn" type="button" data-open-inquiry="${esc(item.id)}">Inquire to Acquire ↗</button>
+        ${curatorAcqControls}
       </div>
     `;
 
@@ -3670,14 +3794,66 @@ function bindEvents() {
       return;
     }
 
-    if (e.target.closest('[data-lb-start-edit]') && state.auth.isCurator) {
+    const toggleSoldBtn = e.target.closest('[data-toggle-sold]');
+    if (toggleSoldBtn && state.auth.isCurator) {
+      const targetId = toggleSoldBtn.dataset.toggleSold;
+      const target = state.artworks.find((x) => x.id === targetId);
+      const indexedItem = getIndexedArtworks().find((x) => x.id === targetId);
+      if (target && indexedItem) {
+        const nextSold = !indexedItem.acquisition?.sold;
+        toggleSoldBtn.disabled = true;
+        try {
+          const nextMeta = { ...(target.metadata || {}), customSold: nextSold };
+          const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+          state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+          renderApp();
+          renderLightbox();
+          showToast(`Marked “${target.title}” as ${nextSold ? 'Sold' : 'Available'}.`);
+        } catch (err) {
+          toggleSoldBtn.disabled = false;
+          showToast(err?.message || 'Could not update availability.');
+        }
+      }
+      return;
+    }
+
+    const startEditBtn = e.target.closest('[data-lb-start-edit]');
+    if (startEditBtn && state.auth.isCurator) {
+      const focusTarget = startEditBtn.dataset.lbStartEdit;
       state.lightboxEditing = true;
       renderLightbox();
+      if (window.innerWidth < 900) {
+        const side = document.querySelector('#lightbox-panel .lightbox-side');
+        side?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      if (focusTarget === 'price') {
+        const priceEl = document.getElementById('lb-edit-price');
+        if (priceEl) {
+          priceEl.focus({ preventScroll: window.innerWidth < 900 });
+          priceEl.select();
+        }
+      }
       return;
     }
     if (e.target.closest('[data-lb-cancel-edit]')) {
       state.lightboxEditing = false;
       renderLightbox();
+      return;
+    }
+
+    const resetAcqBtn = e.target.closest('[data-reset-edit-acq]');
+    if (resetAcqBtn && state.auth.isCurator) {
+      const form = document.getElementById('lb-edit-form');
+      if (form) {
+        const priceInput = form.querySelector('input[name="customPrice"]');
+        const modeInput = form.querySelector('input[name="customSoldMode"]');
+        const defSold = resetAcqBtn.dataset.defaultSold === 'sold' ? 'sold' : 'available';
+        const radio = form.querySelector(`input[name="customSoldChoice"][value="${defSold}"]`);
+        if (priceInput) priceInput.value = '';
+        if (modeInput) modeInput.value = 'auto';
+        if (radio) radio.checked = true;
+        resetAcqBtn.textContent = 'Reset queued (save to apply)';
+      }
       return;
     }
 
@@ -3709,6 +3885,14 @@ function bindEvents() {
     }
   });
 
+  lbOverlay.addEventListener('change', (e) => {
+    if (e.target.name === 'customSoldChoice') {
+      const form = e.target.closest('#lb-edit-form');
+      const modeInput = form?.querySelector('input[name="customSoldMode"]');
+      if (modeInput) modeInput.value = e.target.value === 'sold' ? 'sold' : 'available';
+    }
+  });
+
   lbOverlay.addEventListener('submit', async (e) => {
     if (e.target.id !== 'lb-edit-form' || !state.auth.isCurator) return;
     e.preventDefault();
@@ -3717,17 +3901,21 @@ function bindEvents() {
     const fd = new FormData(e.target);
     const newDate = String(fd.get('date') || '').trim();
     const rawPrice = String(fd.get('customPrice') || '').trim();
-    const rawSold = String(fd.get('customSold') || 'auto');
-
-    const nextMeta = { ...(target.metadata || {}) };
-    if (rawPrice === '') delete nextMeta.customPrice;
-    else {
-      const parsedPrice = Number(rawPrice);
-      if (Number.isFinite(parsedPrice) && parsedPrice >= 0) nextMeta.customPrice = Math.round(parsedPrice);
+    const parsedPrice = parseUsdPriceInput(rawPrice);
+    if (!parsedPrice.valid) {
+      showToast('Please enter a valid whole-dollar price (e.g. 2,500), or leave blank for auto.');
+      e.target.querySelector('input[name="customPrice"]')?.focus();
+      return;
     }
 
-    if (rawSold === 'sold') nextMeta.customSold = true;
-    else if (rawSold === 'available') nextMeta.customSold = false;
+    const soldMode = String(fd.get('customSoldMode') || 'auto');
+
+    const nextMeta = { ...(target.metadata || {}) };
+    if (parsedPrice.empty) delete nextMeta.customPrice;
+    else nextMeta.customPrice = parsedPrice.value;
+
+    if (soldMode === 'sold') nextMeta.customSold = true;
+    else if (soldMode === 'available') nextMeta.customSold = false;
     else delete nextMeta.customSold;
 
     if (newDate && newDate !== target.date) {

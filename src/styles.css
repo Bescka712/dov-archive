@@ -2173,6 +2173,12 @@ body[data-view='exhibition'] .masthead-subtitle {
    Modals, Drawers & Auth Dialog
    ========================================================================== */
 
+html.is-lightbox-open,
+body.is-lightbox-open {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 .overlay {
   position: fixed;
   inset: 0;
@@ -2182,6 +2188,7 @@ body[data-view='exhibition'] .masthead-subtitle {
   justify-content: flex-end;
   opacity: 0;
   pointer-events: none;
+  overscroll-behavior: contain;
   transition: opacity 0.24s var(--ease);
 }
 
@@ -2193,11 +2200,16 @@ body[data-view='exhibition'] .masthead-subtitle {
 .overlay.is-centered {
   justify-content: center;
   align-items: center;
-  padding: 1rem;
+  padding: max(0.75rem, env(safe-area-inset-top)) 0.75rem max(0.75rem, env(safe-area-inset-bottom));
 }
 
 .auth-modal {
   width: min(440px, 100%);
+  max-height: 92vh;
+  max-height: calc(100dvh - 1.5rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   background: var(--bg);
   border: 1px solid var(--rule-strong);
   box-shadow: 0 24px 56px rgba(0, 0, 0, 0.2);
@@ -2443,17 +2455,16 @@ body[data-view='exhibition'] .masthead-subtitle {
 .lightbox-panel {
   width: min(1140px, 100%);
   max-height: 92vh;
+  max-height: calc(100dvh - 1.5rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   background: var(--bg);
   border: 1px solid var(--rule-strong);
-  display: grid;
-  grid-template-columns: 1fr;
-  overflow: hidden;
-}
-
-@media (min-width: 900px) {
-  .lightbox-panel {
-    grid-template-columns: minmax(0, 1.35fr) minmax(340px, 0.85fr);
-  }
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
 .lightbox-stage {
@@ -2461,30 +2472,28 @@ body[data-view='exhibition'] .masthead-subtitle {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  min-height: 280px;
-  max-height: 92vh;
+  flex: 0 0 auto;
+  min-height: 0;
+  max-height: none;
   border-bottom: 1px solid var(--rule);
 }
 
-@media (min-width: 900px) {
-  .lightbox-stage {
-    border-bottom: none;
-    border-right: 1px solid var(--rule);
-  }
-}
-
 .lightbox-image-area {
-  flex: 1;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 1.5rem;
-  overflow: hidden;
+  padding: 1rem;
+  overflow: visible;
+  touch-action: pan-y;
 }
 
 .lightbox-image-area img {
   max-width: 100%;
-  max-height: 70vh;
+  width: auto;
+  height: auto;
+  max-height: 62vh;
+  max-height: 62dvh;
   object-fit: contain;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.12);
 }
@@ -2493,20 +2502,72 @@ body[data-view='exhibition'] .masthead-subtitle {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.75rem 1.25rem;
+  gap: 0.5rem;
+  padding: 0.7rem 1rem;
   border-top: 1px solid var(--rule);
   font-family: var(--font-mono);
   font-size: 0.74rem;
   color: var(--ink-muted);
 }
 
+.lb-mobile-close {
+  display: inline-flex;
+}
+
 .lightbox-side {
   display: flex;
   flex-direction: column;
-  max-height: 92vh;
-  overflow-y: auto;
-  padding: 1.5rem;
+  flex: 0 0 auto;
+  max-height: none;
+  overflow-y: visible;
+  padding: 1.25rem 1.15rem calc(1.6rem + env(safe-area-inset-bottom, 0px));
   gap: 1.15rem;
+}
+
+@media (min-width: 900px) {
+  .lightbox-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(340px, 0.85fr);
+    max-height: 92vh;
+    max-height: 92dvh;
+    overflow: hidden;
+  }
+
+  .lightbox-stage {
+    min-height: 280px;
+    max-height: 92vh;
+    max-height: 92dvh;
+    border-bottom: none;
+    border-right: 1px solid var(--rule);
+  }
+
+  .lightbox-image-area {
+    flex: 1;
+    min-height: 0;
+    padding: 1.5rem;
+    overflow: hidden;
+  }
+
+  .lightbox-image-area img {
+    max-height: 70vh;
+    max-height: 70dvh;
+  }
+
+  .lightbox-stage-bar {
+    padding: 0.75rem 1.25rem;
+  }
+
+  .lb-mobile-close {
+    display: none;
+  }
+
+  .lightbox-side {
+    max-height: 92vh;
+    max-height: 92dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1.5rem;
+  }
 }
 
 /* Global drag-and-drop overlay */
@@ -2975,6 +3036,158 @@ body[data-view='exhibition'] .masthead-subtitle {
 .acquisition-btn {
   width: 100%;
   margin-top: 0.15rem;
+}
+
+.acquisition-curator-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  margin-top: 0.25rem;
+  padding-top: 0.6rem;
+  border-top: 1px dashed var(--rule-strong);
+}
+
+.acquisition-curator-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.acquisition-curator-toggle.is-sold-action:hover {
+  border-color: rgba(200, 51, 37, 0.45);
+  color: #b72d20;
+}
+
+[data-theme='dark'] .acquisition-curator-toggle.is-sold-action:hover {
+  border-color: rgba(242, 116, 102, 0.5);
+  color: #f27466;
+}
+
+.acquisition-curator-toggle.is-available-action:hover {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+/* Curator Edit Catalog Card — Gallery Pricing & Status box */
+.edit-acquisition-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+}
+
+.edit-acquisition-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.edit-acquisition-label {
+  font-size: 0.66rem;
+  letter-spacing: 0.1em;
+  color: var(--ink-muted);
+}
+
+.edit-reset-acq {
+  font-size: 0.72rem;
+}
+
+.edit-acquisition-hint {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+.price-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.price-prefix {
+  position: absolute;
+  left: 0.68rem;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.price-input-wrap .input {
+  padding-left: 1.45rem;
+  width: 100%;
+}
+
+.status-segmented {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--rule-strong);
+  background: var(--bg);
+}
+
+.status-seg-opt {
+  position: relative;
+  margin: 0;
+  cursor: pointer;
+}
+
+.status-seg-opt + .status-seg-opt {
+  border-left: 1px solid var(--rule-strong);
+}
+
+.status-seg-opt input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.status-seg-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.36rem;
+  min-height: 38px;
+  padding: 0.42rem 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  transition: background-color 0.16s var(--ease), color 0.16s var(--ease);
+}
+
+.status-seg-opt:hover .status-seg-pill {
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.status-seg-opt input:focus-visible + .status-seg-pill {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.status-seg-opt input:checked + .status-seg-pill.is-avail {
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-weight: 500;
+}
+
+.status-seg-opt input:checked + .status-seg-pill.is-sold {
+  background: rgba(200, 51, 37, 0.11);
+  color: #b72d20;
+  font-weight: 500;
+}
+
+[data-theme='dark'] .status-seg-opt input:checked + .status-seg-pill.is-sold {
+  background: rgba(242, 116, 102, 0.18);
+  color: #f27466;
 }
 
 /* Collector Inquiry Modal (floats cleanly above Lightbox) */
