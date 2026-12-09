@@ -3905,7 +3905,13 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
   opacity: 0.86;
 }
 
-/* Desktop (>= 960px): persistent collapsible left rail, no redundant top bar when open */
+/* Keep white top header bar always pinned cleanly above scrolling artworks & dock */
+.site-header {
+  z-index: 45;
+  background: var(--bg);
+}
+
+/* Desktop (>= 960px): persistent collapsible left rail + pinned white nav header */
 @media (min-width: 960px) {
   .sidebar-backdrop {
     display: none;
@@ -3915,7 +3921,7 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
     position: sticky;
     top: 0;
     inset: auto;
-    z-index: 35;
+    z-index: 50;
     width: 260px;
     flex: 0 0 260px;
     transform: none;
@@ -3927,20 +3933,9 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
       border-color 0.22s var(--ease);
   }
 
-  body:not(.is-sidebar-collapsed) .site-header {
+  /* Avoid duplicating brand/menu toggle in topbar while desktop sidebar is open */
+  body:not(.is-sidebar-collapsed) .site-header .header-left {
     display: none;
-  }
-
-  body:not(.is-sidebar-collapsed) .cosmos-float-dock {
-    top: 0.65rem;
-  }
-
-  body:not(.is-sidebar-collapsed) .timeline-year-sticky {
-    top: 6.4rem;
-  }
-
-  body:not(.is-sidebar-collapsed) .timeline-year-section {
-    scroll-margin-top: 6.4rem;
   }
 
   body.is-sidebar-collapsed .festival-sidebar {
@@ -3954,10 +3949,23 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
     pointer-events: none;
   }
 
-  body.is-sidebar-collapsed .site-header {
-    display: block;
+  body.is-sidebar-collapsed .site-header .header-left {
+    display: inline-flex;
   }
 }
+
+@media (min-width: 768px) {
+  .cosmos-float-dock {
+    top: 3.95rem;
+  }
+}
+
+@media (max-width: 820px) and (min-width: 768px) {
+  .cosmos-float-dock {
+    top: 6.5rem;
+  }
+}
+
 
 
 
