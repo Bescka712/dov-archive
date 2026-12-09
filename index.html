@@ -20,7 +20,7 @@
   <meta name="twitter:image" content="/assets/og-preview.jpg?v=2" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
 </head>
 <body>
   <header class="site-header">
@@ -46,7 +46,7 @@
         <button id="open-settings-btn" class="btn btn-ghost" type="button" hidden>Settings</button>
         <button id="sign-out-btn" class="btn btn-ghost" type="button" hidden title="Exit Curator Mode">Sign out</button>
         <button id="share-archive-btn" class="btn btn-ghost" type="button" title="Copy shareable archive link">Share ↗</button>
-        <button id="theme-toggle-btn" class="btn btn-ghost theme-toggle-btn" type="button" aria-label="Toggle color theme" title="Toggle light/dark paper">
+        <button id="theme-toggle-btn" class="btn btn-ghost theme-toggle-btn" type="button" aria-label="Toggle color theme" title="Toggle dark / white gallery">
           <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <circle cx="10" cy="10" r="7.2" />
             <path d="M10 2.8A7.2 7.2 0 0 0 10 17.2Z" fill="currentColor" stroke="none" />
@@ -61,12 +61,18 @@
       <div class="container masthead-grid">
         <div class="masthead-copy">
           <div class="masthead-identity">
-            <p id="masthead-kicker" class="masthead-kicker">CATALOG OF CHILDHOOD WORKS</p>
-            <h1 id="masthead-title" class="masthead-title">The Dov <em>Archive</em></h1>
+            <p id="masthead-kicker" class="masthead-kicker">ARCHIVE · CHILDHOOD WORKS</p>
+            <h1 id="masthead-title" class="masthead-title">The Dov Archive</h1>
           </div>
-          <p id="masthead-subtitle" class="masthead-subtitle">
-            Every drawing, painting, and collage filed under a personal Archival Taxonomy — automatically dated from photo metadata and indexed by age and theme.
-          </p>
+          <div class="masthead-credits">
+            <div class="masthead-credit-col is-bio">
+              <span class="masthead-credit-label">Collection</span>
+              <p id="masthead-subtitle" class="masthead-subtitle">
+                Every drawing, painting, and collage filed under a personal Archival Taxonomy — automatically dated from photo metadata and indexed by age and theme.
+              </p>
+            </div>
+            <div id="masthead-stats" class="masthead-credit-col is-stats"></div>
+          </div>
         </div>
         <div id="masthead-curator-cta" class="masthead-drop-hint" hidden>
           <div style="display:flex;flex-wrap:wrap;gap:1.1rem;align-items:center;justify-content:flex-end;">
