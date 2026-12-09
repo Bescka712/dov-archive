@@ -344,11 +344,17 @@ function renderChrome() {
   const archiveName = `The ${name} Archive`;
   document.title = `${archiveName} - The complete collection of the young artist`;
   document.getElementById('header-child-name').textContent = name.toUpperCase();
+  const topbarNameEl = document.getElementById('topbar-child-name');
+  if (topbarNameEl) topbarNameEl.textContent = name.toUpperCase();
 
   // Public Visitor Mode vs. Curator Mode controls
   document.getElementById('open-deposit-btn').hidden = !isCurator;
   document.getElementById('open-settings-btn').hidden = !isCurator;
   document.getElementById('sign-out-btn').hidden = !isCurator;
+  const topbarDep = document.getElementById('topbar-deposit-btn');
+  if (topbarDep) topbarDep.hidden = !isCurator;
+  const sidebarCuratorBtn = document.getElementById('sidebar-curator-btn');
+  if (sidebarCuratorBtn) sidebarCuratorBtn.hidden = isCurator;
   document.getElementById('masthead-curator-cta').hidden = !isCurator;
   document.getElementById('masthead-visitor-cta').hidden = isCurator;
   document.getElementById('run-exif-sample-btn').hidden = isCloudConfigured;
@@ -396,11 +402,21 @@ function renderChrome() {
       <span class="festival-status-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>${soldCount} SOLD</span>
     `;
   }
+  const sidebarStatusCounts = document.getElementById('sidebar-status-counts');
+  if (sidebarStatusCounts) {
+    sidebarStatusCounts.textContent = `${availCount} AVAILABLE · ${soldCount} SOLD`;
+  }
   document.getElementById('footer-taxonomy-rule').textContent =
     `${state.taxonomy.codePrefix} · [Age·Subject].[YYMM]-[Seq]`;
 
   document.querySelectorAll('.nav-link').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.view === state.view);
+  });
+  document.querySelectorAll('[data-sidebar-layout]').forEach((btn) => {
+    btn.classList.toggle(
+      'is-active',
+      state.view === 'exhibition' && btn.dataset.sidebarLayout === state.exhibitionLayout
+    );
   });
 
   document.body.dataset.view = state.view;
@@ -508,8 +524,14 @@ function renderEmptyState() {
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+function getEffectiveCanvasWidth() {
+  const vw = window.innerWidth || 1280;
+  const sidebarOpen = vw >= 960 && !document.body.classList.contains('is-sidebar-collapsed');
+  return sidebarOpen ? Math.max(360, vw - 260) : vw;
+}
+
 function getViewportTier() {
-  const w = window.innerWidth || 1280;
+  const w = getEffectiveCanvasWidth();
   if (w >= 1400) return 'xl';
   if (w >= 1200) return 'lg';
   if (w >= 960) return 'md';
@@ -518,17 +540,17 @@ function getViewportTier() {
 }
 
 function getMasonryColCount(mode, itemCount) {
-  const w = window.innerWidth || 1280;
+  const w = getEffectiveCanvasWidth();
   let maxCols;
   if (mode === 'canvas') {
-    if (w >= 1400) maxCols = 5;
-    else if (w >= 1060) maxCols = 4;
-    else if (w >= 680) maxCols = 3;
+    if (w >= 1360) maxCols = 5;
+    else if (w >= 1020) maxCols = 4;
+    else if (w >= 660) maxCols = 3;
     else maxCols = 2;
   } else {
     // Timeline sits beside the sticky year rail on >= 960px
-    if (w >= 1320) maxCols = 4;
-    else if (w >= 680) maxCols = 3;
+    if (w >= 1280) maxCols = 4;
+    else if (w >= 660) maxCols = 3;
     else maxCols = 2;
   }
   return Math.max(1, Math.min(maxCols, itemCount));
@@ -3137,39 +3159,121 @@ async function loadData() {
 }
 
 function bindEvents() {
-  document.getElementById('brand-home-btn').addEventListener('click', () => {
+  const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+  const sidebarOpenBtn = document.getElementById('sidebar-open-btn');
+  const sidebarCollapseBtn = document.getElementById('sidebar-collapse-btn');
+
+  const closeMobileSidebar = () => {
+    document.body.classList.remove('is-sidebar-mobile-open');
+    sidebarBackdrop?.setAttribute('aria-hidden', 'true');
+    if (window.innerWidth < 960) sidebarOpenBtn?.setAttribute('aria-expanded', 'false');
+  };
+
+  const syncSidebarAria = () => {
+    const isDesktop = window.innerWidth >= 960;
+    const isExpanded = isDesktop
+      ? !document.body.classList.contains('is-sidebar-collapsed')
+      : document.body.classList.contains('is-sidebar-mobile-open');
+    sidebarOpenBtn?.setAttribute('aria-expanded', String(isExpanded));
+  };
+
+  if (localStorage.getItem('archive_sidebar_collapsed') === '1') {
+    document.body.classList.add('is-sidebar-collapsed');
+  }
+  syncSidebarAria();
+
+  sidebarCollapseBtn?.addEventListener('click', () => {
+    if (window.innerWidth >= 960) {
+      document.body.classList.add('is-sidebar-collapsed');
+      localStorage.setItem('archive_sidebar_collapsed', '1');
+      syncSidebarAria();
+      if (state.view === 'exhibition') renderApp();
+    } else {
+      closeMobileSidebar();
+    }
+  });
+
+  sidebarOpenBtn?.addEventListener('click', () => {
+    if (window.innerWidth >= 960) {
+      document.body.classList.remove('is-sidebar-collapsed');
+      localStorage.setItem('archive_sidebar_collapsed', '0');
+      syncSidebarAria();
+      if (state.view === 'exhibition') renderApp();
+    } else {
+      const opening = !document.body.classList.contains('is-sidebar-mobile-open');
+      document.body.classList.toggle('is-sidebar-mobile-open', opening);
+      sidebarBackdrop?.setAttribute('aria-hidden', String(!opening));
+      syncSidebarAria();
+    }
+  });
+
+  sidebarBackdrop?.addEventListener('click', closeMobileSidebar);
+
+  const goHome = () => {
     state.view = 'exhibition';
+    closeMobileSidebar();
     window.scrollTo({ top: 0, behavior: 'instant' });
     renderApp();
-  });
+  };
+  document.getElementById('brand-home-btn').addEventListener('click', goHome);
+  document.getElementById('topbar-home-btn')?.addEventListener('click', goHome);
 
   document.querySelectorAll('.nav-link').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.view = btn.dataset.view;
+      closeMobileSidebar();
       window.scrollTo({ top: 0, behavior: 'instant' });
       renderApp();
     });
   });
 
-  document.getElementById('share-archive-btn').addEventListener('click', () => {
-    copyText(plateShareUrl(null), `Copied link to The ${state.profile.childName} Archive.`);
+  document.querySelectorAll('[data-sidebar-layout]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.view = 'exhibition';
+      state.exhibitionLayout = btn.dataset.sidebarLayout;
+      closeMobileSidebar();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      renderApp();
+    });
   });
 
-  const savedTheme = localStorage.getItem('archive_theme_v3');
-  if (savedTheme === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+  document.getElementById('sidebar-status-pill')?.addEventListener('click', () => {
+    state.view = 'exhibition';
+    state.exhibitionLayout = 'canvas';
+    closeMobileSidebar();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    renderApp();
+  });
+
+  const shareArchive = () => {
+    copyText(plateShareUrl(null), `Copied link to The ${state.profile.childName} Archive.`);
+    closeMobileSidebar();
+  };
+  document.getElementById('share-archive-btn').addEventListener('click', shareArchive);
+  document.getElementById('topbar-share-btn')?.addEventListener('click', shareArchive);
+  document.getElementById('topbar-deposit-btn')?.addEventListener('click', () => openDepositDrawer('files'));
+
+  const applyTheme = (mode) => {
+    const isDark = mode === 'dark';
+    if (isDark) document.documentElement.setAttribute('data-theme', 'dark');
+    else document.documentElement.removeAttribute('data-theme');
+    localStorage.setItem('archive_theme_v3', isDark ? 'dark' : 'light');
+    document.getElementById('theme-day-btn')?.classList.toggle('is-active', !isDark);
+    document.getElementById('theme-night-btn')?.classList.toggle('is-active', isDark);
+  };
+
+  applyTheme(localStorage.getItem('archive_theme_v3') === 'dark' ? 'dark' : 'light');
   document.getElementById('theme-toggle-btn').addEventListener('click', () => {
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    if (isDark) {
-      document.documentElement.removeAttribute('data-theme');
-      localStorage.setItem('archive_theme_v3', 'light');
-    } else {
-      document.documentElement.setAttribute('data-theme', 'dark');
-      localStorage.setItem('archive_theme_v3', 'dark');
-    }
+    applyTheme(isDark ? 'light' : 'dark');
+  });
+  document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => applyTheme(btn.dataset.setTheme));
   });
 
   // Curator auth entry & sign-out
   const handleSignOut = async () => {
+    closeMobileSidebar();
     await signOutCurator();
     closeDepositDrawer();
     closeSettingsDrawer();
@@ -3182,6 +3286,10 @@ function bindEvents() {
     showToast('Signed out of Curator Mode.');
   };
   document.getElementById('sign-out-btn').addEventListener('click', handleSignOut);
+  document.getElementById('sidebar-curator-btn')?.addEventListener('click', () => {
+    closeMobileSidebar();
+    openAuthModal();
+  });
   document.getElementById('footer-curator-btn').addEventListener('click', () => {
     if (state.auth.isCurator) handleSignOut();
     else openAuthModal();
@@ -3992,7 +4100,7 @@ function bindEvents() {
     if (e.key === 'Escape') {
       if (state.inquiryId) closeInquiryModal();
       else if (state.lightboxId) closeLightbox();
-      else { closeDepositDrawer(); closeSettingsDrawer(); closeAuthModal(); }
+      else { closeMobileSidebar(); closeDepositDrawer(); closeSettingsDrawer(); closeAuthModal(); }
     } else if (state.lightboxId && !state.lightboxEditing && !state.inquiryId) {
       if (e.key === 'ArrowLeft') navigateLightbox(-1);
       else if (e.key === 'ArrowRight') navigateLightbox(1);
