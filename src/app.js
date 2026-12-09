@@ -244,11 +244,57 @@ function studioImgAttrs(item, studioOverride = null) {
 function render360Badge(item, extraClass = '') {
   const model3d = getArtworkModel3D(item);
   if (model3d) {
-    return `<span class="badge-360 is-true-3d${extraClass ? ` ${extraClass}` : ''}" title="Interactive 3D model — click to drag & orbit 360°"><span class="badge-360-icon" aria-hidden="true">◇</span>3D</span>`;
+    return `<span class="badge-360 is-true-3d${extraClass ? ` ${extraClass}` : ''}" title="Interactive 3D model — drag to orbit or click to expand"><span class="badge-360-icon" aria-hidden="true">◇</span>3D</span>`;
   }
   const frames = getArtworkFrames(item);
   if (frames.length <= 1) return '';
   return `<span class="badge-360${extraClass ? ` ${extraClass}` : ''}" title="${frames.length} interactive 360° angles — click to rotate"><span class="badge-360-icon" aria-hidden="true">↻</span>360°</span>`;
+}
+
+function getInline3DAspectRatio(item, context = 'cosmos') {
+  if (context === 'shelf') return '4 / 3';
+  const w = Number(item?.metadata?.width);
+  const h = Number(item?.metadata?.height);
+  if (w > 0 && h > 0) {
+    const raw = w / h;
+    const clamped = Math.min(1.32, Math.max(0.76, raw));
+    return `${clamped.toFixed(3)}`;
+  }
+  return context === 'editorial' ? '4 / 3' : '0.85';
+}
+
+function renderInline3DModelViewer(item, { context = 'cosmos', eager = false } = {}) {
+  const model3d = getArtworkModel3D(item);
+  if (!model3d) return '';
+  const poster = context === 'editorial' ? item.imageSrc : item.thumbSrc || item.imageSrc;
+  const ratio = getInline3DAspectRatio(item, context);
+  const ratioStyle = context === 'shelf' ? '' : ` style="aspect-ratio:${ratio};"`;
+  return `
+    <div class="card-3d-stage is-ctx-${esc(context)}"${ratioStyle}>
+      <model-viewer
+        class="card-model-viewer"
+        src="${esc(model3d.url)}"
+        poster="${esc(poster)}"
+        alt="${esc(item.title)} — Interactive 3D artwork"
+        loading="${eager ? 'eager' : 'lazy'}"
+        reveal="auto"
+        camera-controls
+        disable-zoom
+        touch-action="pan-y"
+        camera-orbit="0deg 72deg auto"
+        field-of-view="28deg"
+        auto-rotate
+        auto-rotate-delay="0"
+        rotation-per-second="18deg"
+        shadow-intensity="1.15"
+        shadow-softness="0.82"
+        environment-image="neutral"
+        exposure="1.08"
+        tone-mapping="neutral"
+        interaction-prompt="none"
+      ></model-viewer>
+    </div>
+  `;
 }
 
 function hashSeed(str) {
@@ -786,9 +832,12 @@ function formatMonthTag(dateStr, includeYear) {
 }
 
 function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3, delayIndex = 0 } = {}) {
+  const model3d = getArtworkModel3D(item);
   const imgSrc = colCount <= 2 ? item.imageSrc : item.thumbSrc || item.imageSrc;
   const dateTag = formatMonthTag(item.date, showYear);
-  const metaLine = [dateTag, item.age.short, item.call.subjectLabel].filter(Boolean).join(' · ');
+  const metaLine = [model3d ? '◇ 3D · Drag to orbit' : null, dateTag, item.age.short, item.call.subjectLabel]
+    .filter(Boolean)
+    .join(' · ');
   const acq = item.acquisition;
   const acqBadge = acq?.sold
     ? `<span class="cosmos-acq-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>`
@@ -801,18 +850,9 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
     ? esc(acq.priceFormatted)
     : esc([dateTag, item.age.short].filter(Boolean).join(' · '));
 
-  return `
-    <figure
-      class="cosmos-plate"
-      data-open-lightbox="${esc(item.id)}"
-      tabindex="0"
-      role="button"
-      style="--plate-delay:${Math.min(delayIndex * 26, 260)}ms"
-      aria-label="Inspect ${esc(item.title)} (${esc(item.age.label)}, ${acq?.sold ? 'Sold' : acq?.priceFormatted || ''})"
-    >
-      <div class="cosmos-plate-media protected-media">
-        ${item.favorite ? '<span class="cosmos-star" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
-        ${render360Badge(item, 'is-corner-tr')}
+  const mediaHtml = model3d
+    ? renderInline3DModelViewer(item, { context: 'cosmos', eager })
+    : `
         <img
           ${studioImgAttrs(item)}
           src="${esc(imgSrc)}"
@@ -823,6 +863,21 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
           decoding="async"
         />
         <span class="img-protect-shield" aria-hidden="true"></span>
+      `;
+
+  return `
+    <figure
+      class="cosmos-plate${model3d ? ' is-3d-plate' : ''}"
+      data-open-lightbox="${esc(item.id)}"
+      tabindex="0"
+      role="button"
+      style="--plate-delay:${Math.min(delayIndex * 26, 260)}ms"
+      aria-label="Inspect ${esc(item.title)} (${esc(item.age.label)}, ${acq?.sold ? 'Sold' : acq?.priceFormatted || ''})"
+    >
+      <div class="cosmos-plate-media protected-media${model3d ? ' is-3d-media' : ''}">
+        ${item.favorite ? '<span class="cosmos-star" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
+        ${render360Badge(item, 'is-corner-tr')}
+        ${mediaHtml}
         <div class="cosmos-plate-overlay" aria-hidden="true">
           <div class="cosmos-overlay-top">
             <span class="cosmos-overlay-code">${esc(item.call.code)}</span>
@@ -1222,18 +1277,25 @@ function renderExhibitionView(items) {
             .filter(Boolean)
             .join(' · ');
 
+          const model3d = getArtworkModel3D(item);
+          const editorialMediaHtml = model3d
+            ? renderInline3DModelViewer(item, { context: 'editorial', eager: idx < 2 })
+            : `
+                    <img ${studioImgAttrs(item)} src="${esc(item.imageSrc)}" alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}" ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''} draggable="false" decoding="async" />
+                    <span class="img-protect-shield" aria-hidden="true"></span>
+                  `;
+
           return `
             <article class="exhibition-row ${reversed}" data-id="${esc(item.id)}">
               <div class="plate-col">
-                <figure class="plate-frame" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button" aria-label="Inspect ${esc(item.title)}">
-                  <div class="plate-img-wrap protected-media">
+                <figure class="plate-frame${model3d ? ' is-3d-plate' : ''}" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button" aria-label="Inspect ${esc(item.title)}">
+                  <div class="plate-img-wrap protected-media${model3d ? ' is-3d-media' : ''}">
                     ${render360Badge(item, 'is-corner-tl')}
-                    <img ${studioImgAttrs(item)} src="${esc(item.imageSrc)}" alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}" ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''} draggable="false" decoding="async" />
-                    <span class="img-protect-shield" aria-hidden="true"></span>
+                    ${editorialMediaHtml}
                   </div>
                   <figcaption class="plate-caption-bar">
                     <span>FIG. ${figNum} · ${esc(item.call.full)}</span>
-                    <span>${esc(item.medium || item.paper || item.call.subjectLabel)}</span>
+                    <span>${model3d ? '◇ 3D · Drag to orbit' : esc(item.medium || item.paper || item.call.subjectLabel)}</span>
                   </figcaption>
                 </figure>
               </div>
@@ -1445,13 +1507,19 @@ function renderYearsView(items) {
           </div>
           <div class="shelf-grid">
             ${list
-              .map(
-                (item) => `
-                <article class="shelf-card" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button">
-                  <div class="shelf-card-mat protected-media">
-                    ${render360Badge(item, 'is-corner-tr')}
+              .map((item) => {
+                const model3d = getArtworkModel3D(item);
+                const shelfMediaHtml = model3d
+                  ? renderInline3DModelViewer(item, { context: 'shelf' })
+                  : `
                     <img ${studioImgAttrs(item)} src="${esc(item.thumbSrc || item.imageSrc)}" alt="${esc(item.title)}" draggable="false" decoding="async" />
                     <span class="img-protect-shield" aria-hidden="true"></span>
+                  `;
+                return `
+                <article class="shelf-card${model3d ? ' is-3d-plate' : ''}" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button">
+                  <div class="shelf-card-mat protected-media${model3d ? ' is-3d-media' : ''}">
+                    ${render360Badge(item, 'is-corner-tr')}
+                    ${shelfMediaHtml}
                   </div>
                   <div class="shelf-card-meta">
                     <div class="shelf-card-call">
@@ -1466,8 +1534,8 @@ function renderYearsView(items) {
                     <div style="font-size:0.76rem;color:var(--ink-secondary);">${esc(formatShortDate(item.date))} · ${esc(item.call.subjectLabel)}</div>
                   </div>
                 </article>
-              `
-              )
+              `;
+              })
               .join('')}
           </div>
         </section>
@@ -1778,6 +1846,11 @@ function renderApp() {
   else if (state.view === 'index') mount.innerHTML = renderIndexView(items);
   else if (state.view === 'years') mount.innerHTML = renderYearsView(items);
   else if (state.view === 'taxonomy') mount.innerHTML = renderTaxonomyView();
+
+  if ((state.view === 'exhibition' || state.view === 'years') && items.some((a) => Boolean(getArtworkModel3D(a)))) {
+    ensureModelViewerLoaded().catch(() => {});
+    if (state.lightboxId) setCard3DAutoRotate(false);
+  }
 
   setupTimelineObserver();
 }
@@ -3652,6 +3725,13 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId) {
   }
 }
 
+function setCard3DAutoRotate(enabled) {
+  document.querySelectorAll('model-viewer.card-model-viewer').forEach((el) => {
+    if (enabled) el.setAttribute('auto-rotate', '');
+    else el.removeAttribute('auto-rotate');
+  });
+}
+
 function openLightbox(id, startEditing = false) {
   stopTurntableSpin();
   state.lightboxId = id;
@@ -3675,6 +3755,7 @@ function openLightbox(id, startEditing = false) {
   overlay.classList.add('is-open');
   overlay.setAttribute('aria-hidden', 'false');
   setLightboxScrollLock(true);
+  setCard3DAutoRotate(false);
   renderLightbox();
   const panel = document.getElementById('lightbox-panel');
   if (panel) panel.scrollTop = 0;
@@ -3692,10 +3773,13 @@ function closeLightbox() {
   state.lightboxGen3dErrorCode = null;
   state.confirmDeleteId = null;
   syncPlateUrl(null);
+  const lbModel = document.getElementById('lb-model-viewer');
+  if (lbModel) lbModel.removeAttribute('auto-rotate');
   const overlay = document.getElementById('lightbox-overlay');
   overlay.classList.remove('is-open');
   overlay.setAttribute('aria-hidden', 'true');
   setLightboxScrollLock(false);
+  setCard3DAutoRotate(true);
 }
 
 function navigateLightbox(delta) {
@@ -5061,6 +5145,51 @@ function bindEvents() {
   });
 
   const appView = document.getElementById('app-view');
+
+  // Disambiguate dragging to orbit a live 3D card (>6px) from clicking it to open the Lightbox
+  let card3dPointer = null;
+  let card3dDraggedUntil = 0;
+
+  appView.addEventListener(
+    'pointerdown',
+    (e) => {
+      const viewer = e.target?.closest?.('model-viewer.card-model-viewer');
+      if (!viewer) {
+        card3dPointer = null;
+        return;
+      }
+      card3dPointer = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        dragged: false,
+      };
+    },
+    { capture: true, passive: true }
+  );
+
+  window.addEventListener(
+    'pointermove',
+    (e) => {
+      if (!card3dPointer || e.pointerId !== card3dPointer.pointerId) return;
+      if (!card3dPointer.dragged && Math.hypot(e.clientX - card3dPointer.startX, e.clientY - card3dPointer.startY) > 6) {
+        card3dPointer.dragged = true;
+        card3dDraggedUntil = Date.now() + 450;
+      }
+    },
+    { capture: true, passive: true }
+  );
+
+  const finishCard3dPointer = (e) => {
+    if (!card3dPointer || e.pointerId !== card3dPointer.pointerId) return;
+    if (card3dPointer.dragged) {
+      card3dDraggedUntil = Date.now() + 450;
+    }
+    card3dPointer = null;
+  };
+  window.addEventListener('pointerup', finishCard3dPointer, { capture: true, passive: true });
+  window.addEventListener('pointercancel', finishCard3dPointer, { capture: true, passive: true });
+
   appView.addEventListener('click', async (e) => {
     if (e.target.closest('#retry-load-btn')) return loadData();
     if (e.target.closest('#empty-curator-btn')) return openAuthModal();
@@ -5099,7 +5228,12 @@ function bindEvents() {
     if (editBtn) return openLightbox(editBtn.dataset.openEdit, true);
 
     const lbTrigger = e.target.closest('[data-open-lightbox]');
-    if (lbTrigger) return openLightbox(lbTrigger.dataset.openLightbox, false);
+    if (lbTrigger) {
+      if (lbTrigger.classList.contains('is-3d-plate') && Date.now() < card3dDraggedUntil) {
+        return;
+      }
+      return openLightbox(lbTrigger.dataset.openLightbox, false);
+    }
 
     const layoutBtn = e.target.closest('[data-exhibition-layout]');
     if (layoutBtn) {
@@ -6128,6 +6262,7 @@ function bindEvents() {
     if (e.target.closest('[data-lb-cancel-edit]')) {
       state.lightboxEditing = false;
       state.lightboxStudioDraft = null;
+      state.lightboxBackdropDraft = null;
       renderLightbox();
       return;
     }
@@ -6326,6 +6461,7 @@ function bindEvents() {
       state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
       state.lightboxEditing = false;
       state.lightboxStudioDraft = null;
+      state.lightboxBackdropDraft = null;
       renderApp();
       renderLightbox();
       showToast('Catalog card & studio grade saved.');

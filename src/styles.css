@@ -1637,7 +1637,7 @@ body[data-view='exhibition'] .masthead-subtitle {
 
 .exhibition-row {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
   padding: 2rem 0 2.25rem;
   border-top: 1px solid var(--rule-strong);
@@ -1669,6 +1669,7 @@ body[data-view='exhibition'] .masthead-subtitle {
 .plate-col {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .plate-frame {
@@ -1678,6 +1679,7 @@ body[data-view='exhibition'] .masthead-subtitle {
   flex-direction: column;
   gap: 0.72rem;
   height: 100%;
+  min-width: 0;
   background: transparent;
   border: none;
   padding: 0;
@@ -5377,9 +5379,87 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
   border-color: #000000;
 }
 
+/* ==========================================================================
+   Inline Live 3D Cards Across Canvas, Timeline, Editorial & Years Views
+   ========================================================================== */
 
+.card-3d-stage {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  display: block;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 34%, #ffffff 0%, #f3f1ec 56%, #e7e4dc 100%);
+  cursor: grab;
+}
 
+.card-3d-stage:active {
+  cursor: grabbing;
+}
 
+[data-theme='dark'] .card-3d-stage {
+  background: radial-gradient(ellipse at 50% 32%, #242429 0%, #17171b 58%, #0f0f12 100%);
+}
 
+.card-3d-stage.is-ctx-editorial {
+  flex: 1 1 auto;
+  min-height: 380px;
+}
 
+.card-3d-stage.is-ctx-shelf {
+  width: 100%;
+  height: 100%;
+}
 
+.card-model-viewer {
+  width: 100%;
+  height: 100%;
+  display: block;
+  background-color: transparent;
+  --poster-color: transparent;
+  --progress-bar-color: var(--accent);
+  --progress-bar-height: 2px;
+  outline: none;
+}
+
+/* Keep spinning 3D sculpture clearly visible on hover while showing crisp title & price */
+.cosmos-plate.is-3d-plate .cosmos-plate-overlay {
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.76) 0%,
+    rgba(0, 0, 0, 0.16) 28%,
+    rgba(0, 0, 0, 0) 46%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+.cosmos-plate.is-3d-plate .badge-360.is-corner-tr {
+  transition: opacity 0.2s var(--ease), background-color 0.2s var(--ease), color 0.2s var(--ease), transform 0.2s var(--ease);
+}
+
+.cosmos-plate.is-3d-plate:hover .badge-360.is-corner-tr,
+.cosmos-plate.is-3d-plate:focus-visible .badge-360.is-corner-tr {
+  opacity: 0;
+}
+
+.plate-img-wrap.is-3d-media {
+  padding: 0;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.shelf-card-mat.is-3d-media {
+  padding: 0;
+}
+
+@media (max-width: 919px) {
+  .plate-img-wrap.is-3d-media {
+    min-height: 0;
+  }
+
+  .card-3d-stage.is-ctx-editorial {
+    min-height: 0;
+  }
+}
