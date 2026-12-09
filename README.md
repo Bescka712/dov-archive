@@ -2,7 +2,7 @@
 
 An editorial web archive for cataloging and sharing Dov’s childhood artwork under a customizable **Archival Taxonomy (`ARC`)**, with client-side binary EXIF/XMP/PNG/WebP/HEIC metadata extraction, automatic age calculation, pigment swatch sampling, and a live **Supabase + Vercel / Netlify** cloud backend.
 
-- **Public Visitors (Anyone with the link):** Browse **Exhibition**, **Index**, **Shelves** (by Age, Subject, or Year), and **Taxonomy**, search/filter, inspect full plates, copy direct share links (`?plate=...`), and download printable archival wall labels (`.png`).
+- **Public Visitors (Anyone with the link):** Browse **Exhibition** (Timeline, Canvas, or Editorial), **Index**, **Shelves** (by Age, Subject, or Year), and **Taxonomy**, search/filter, inspect full plates, copy direct share links (`?plate=...`), and inquire about acquiring works.
 - **Curator Mode (Only you):** Sign in via **Magic Link** or **Email + Password** from the subtle `Curator Sign In` link in the footer (or visit `/?curator=1`) to upload photos directly from your phone or laptop, inspect EXIF metadata, edit notes, star favorites, and customize Archival Taxonomy classes live.
 
 ---
