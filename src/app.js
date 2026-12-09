@@ -392,7 +392,7 @@ function renderChrome() {
   document.getElementById('masthead-kicker').textContent =
     `EXHIBITION · ${span} · ${volumes} AGE ${volWord}`;
   document.getElementById('masthead-title').innerHTML =
-    `<span class="masthead-brand-text">THE ${esc(name.toUpperCase())} ARCHIVE</span><span class="masthead-count-pill">${indexed.length} ${workWord}</span>`;
+    `<span class="masthead-brand-text">THE ${esc(name.toUpperCase())} <em class="masthead-archive-italic">ARCHIVE</em></span><span class="masthead-count-pill">${indexed.length} ${workWord}</span>`;
   document.getElementById('masthead-subtitle').textContent = state.profile.subtitle;
 
   const statsEl = document.getElementById('masthead-stats');

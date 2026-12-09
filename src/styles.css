@@ -411,9 +411,14 @@ button {
   transform: translateY(-0.08em);
 }
 
-.masthead-title em {
-  font-style: normal;
-  color: var(--ink-secondary);
+.masthead-title em,
+.masthead-title .masthead-archive-italic {
+  font-family: var(--font-sans);
+  font-style: italic;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  padding-right: 0.06em;
 }
 
 .masthead-credits {
