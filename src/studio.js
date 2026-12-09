@@ -14,6 +14,66 @@ export const STUDIO_PRESETS = [
   { id: 'original', label: 'Original', desc: 'Untouched camera photo' },
 ];
 
+export const STUDIO_BACKDROPS = [
+  {
+    id: 'gallery',
+    label: 'Gallery Seamless',
+    shortLabel: 'Gallery',
+    desc: 'Warm-neutral museum seamless paper with soft overhead light',
+    swatch: '#F3F1EC',
+    top: '#F8F7F4',
+    bottom: '#EAE7E0',
+    spot: 'rgba(255, 255, 255, 0.56)',
+    vignette: 'rgba(38, 34, 28, 0.045)',
+    shadowRgb: '28, 24, 20',
+  },
+  {
+    id: 'pure-white',
+    label: 'Pure White',
+    shortLabel: 'White',
+    desc: 'Crisp editorial high-key studio backdrop',
+    swatch: '#FFFFFF',
+    top: '#FFFFFF',
+    bottom: '#F3F3F1',
+    spot: 'rgba(255, 255, 255, 0.72)',
+    vignette: 'rgba(20, 20, 24, 0.032)',
+    shadowRgb: '20, 20, 24',
+  },
+  {
+    id: 'warm-linen',
+    label: 'Warm Paper',
+    shortLabel: 'Warm',
+    desc: 'Soft archival cotton cream that flatters crayon, paint & clay',
+    swatch: '#EFEAE0',
+    top: '#F5F1E8',
+    bottom: '#E4DDD0',
+    spot: 'rgba(255, 252, 244, 0.48)',
+    vignette: 'rgba(54, 42, 28, 0.055)',
+    shadowRgb: '38, 30, 20',
+  },
+  {
+    id: 'museum-stone',
+    label: 'Studio Stone',
+    shortLabel: 'Stone',
+    desc: 'Cool gallery limestone cyclorama that makes bright pigments pop',
+    swatch: '#E5E4E0',
+    top: '#ECEBE8',
+    bottom: '#D9D8D3',
+    spot: 'rgba(255, 255, 255, 0.42)',
+    vignette: 'rgba(26, 28, 32, 0.062)',
+    shadowRgb: '22, 24, 28',
+  },
+];
+
+export const STUDIO_BACKDROP_MODES = [
+  { id: 'ai-cutout', label: 'AI Clean Cutout', desc: 'Removes tables, walls & clutter, then centers art on the uniform backdrop' },
+  { id: 'museum-mat', label: 'Uniform Mat', desc: 'Keeps full-bleed paintings intact & mounts them evenly on the backdrop' },
+];
+
+export function getStudioBackdropConfig(id) {
+  return STUDIO_BACKDROPS.find((b) => b.id === id) || STUDIO_BACKDROPS[0];
+}
+
 const PRESET_DEFAULTS = {
   museum: { brightness: 1.03, contrast: 1.055, saturate: 1.05, sepia: 0 },
   daylight: { brightness: 1.07, contrast: 1.07, saturate: 1.07, sepia: 0 },
@@ -35,7 +95,9 @@ export function normalizeStudioSettings(raw) {
   const tilt = Number.isFinite(Number(s.tilt)) ? clamp(Math.round(Number(s.tilt) * 2) / 2, -8, 8) : 0;
   const trim = Number.isFinite(Number(s.trim)) ? clamp(Math.round(Number(s.trim)), 0, 20) : 0;
   const autoPolished = Boolean(s.autoPolished);
-  return { preset, exposure, contrast, warmth, tilt, trim, autoPolished };
+  const backdrop = STUDIO_BACKDROPS.some((b) => b.id === s.backdrop) ? s.backdrop : null;
+  const backdropMode = s.backdropMode === 'ai-cutout' || s.backdropMode === 'museum-mat' ? s.backdropMode : null;
+  return { preset, exposure, contrast, warmth, tilt, trim, autoPolished, backdrop, backdropMode };
 }
 
 export function hasCustomStudioSettings(raw) {
@@ -101,7 +163,10 @@ function loadImageElement(source) {
       if (revokeUrl) URL.revokeObjectURL(revokeUrl);
       reject(new Error('Could not decode image for studio processing.'));
     };
-    if (source instanceof Blob) {
+    if (source instanceof HTMLImageElement) {
+      if (source.complete && source.naturalWidth > 0) return resolve(source);
+      img.src = source.src;
+    } else if (source instanceof Blob) {
       revokeUrl = URL.createObjectURL(source);
       img.src = revokeUrl;
     } else if (typeof source === 'string') {
@@ -114,12 +179,7 @@ function loadImageElement(source) {
 
 /**
  * Applies fast, artwork-faithful Studio Auto White-Balance & Gallery Levels
- * in-place on a Canvas 2D context.
- * - Damped grey-world/highlight white balance (capped at ±14% per channel so
- *   deliberately colored paper or warm paintings retain their true pigment).
- * - Gentle 2nd–98.5th percentile levels lift so dim smartphone photos gain
- *   crisp studio clarity without clipping brush/crayon highlights.
- * - Subtle +7% vibrance lift focused on muted midtones.
+ * in-place on a Canvas 2D context (skips transparent alpha pixels cleanly).
  */
 function applyAutoStudioLevels(ctx, width, height) {
   const imgData = ctx.getImageData(0, 0, width, height);
@@ -161,23 +221,19 @@ function applyAutoStudioLevels(ctx, width, height) {
   const loG = Math.min(72, percentile(histG, 0.015));
   const loB = Math.min(72, percentile(histB, 0.015));
 
-  // Neutralize indoor warm/cool color casts gently using highlight balance (damped 65%, capped ±14%)
   const hiAvg = (hiR + hiG + hiB) / 3;
   const targetHi = clamp(Math.max(hiAvg, 244), 232, 249);
   const wbGainR = clamp(1 + ((hiAvg / hiR) - 1) * 0.65, 0.86, 1.14);
   const wbGainG = clamp(1 + ((hiAvg / hiG) - 1) * 0.65, 0.86, 1.14);
   const wbGainB = clamp(1 + ((hiAvg / hiB) - 1) * 0.65, 0.86, 1.14);
 
-  // Damp black-point lift so pencil / soft shadows stay rich and natural
   const blackFloor = Math.min(loR, loG, loB) * 0.55;
   const buildChannelLut = (wbGain) => {
     const lut = new Uint8ClampedArray(256);
     const span = Math.max(48, hiAvg - blackFloor);
     for (let v = 0; v < 256; v += 1) {
-      // Gentle levels + white-balance gain
       let n = ((v - blackFloor) / span) * (targetHi / 255) * wbGain;
       n = clamp(n, 0, 1);
-      // Soft S-curve gallery micro-contrast (very subtle 0.08 strength)
       const sCurve = n < 0.5 ? 0.5 * Math.pow(2 * n, 1.08) : 1 - 0.5 * Math.pow(2 * (1 - n), 1.08);
       lut[v] = Math.round(clamp(n * 0.55 + sCurve * 0.45, 0, 1) * 255);
     }
@@ -189,11 +245,11 @@ function applyAutoStudioLevels(ctx, width, height) {
   const lutB = buildChannelLut(wbGainB);
 
   for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] === 0) continue;
     let r = lutR[data[i]];
     let g = lutG[data[i + 1]];
     let b = lutB[data[i + 2]];
 
-    // Gentle vibrance boost (+8% on less-saturated pigments, zero clipping on pure primaries)
     const max = r > g ? (r > b ? r : b) : (g > b ? g : b);
     const min = r < g ? (r < b ? r : b) : (g < b ? g : b);
     if (max > 12) {
@@ -233,7 +289,287 @@ function renderCanvasToBlobs(sourceCanvas, fullMaxEdge = 2000, thumbMaxEdge = 64
       );
     });
   };
-  return Promise.all([makeCopy(fullMaxEdge, 0.9), makeCopy(thumbMaxEdge, 0.84)]);
+  return Promise.all([makeCopy(fullMaxEdge, 0.91), makeCopy(thumbMaxEdge, 0.85)]);
+}
+
+/**
+ * Prepares a File, Blob, data URL, or public HTTPS URL for /api/studio-backdrop:
+ * - Public HTTPS URLs are passed straight through.
+ * - Local files/data URLs are resized to <=1600px JPEG Data URI (~250-600 KB) for fast API transfer.
+ */
+export async function prepareImageForBackdropApi(source, maxEdge = 1600) {
+  if (typeof source === 'string' && /^https:\/\//i.test(source.trim())) {
+    return source.trim();
+  }
+  const img = await loadImageElement(source);
+  const nw = img.naturalWidth;
+  const nh = img.naturalHeight;
+  if (!nw || !nh) throw new Error('Image has zero dimensions.');
+  const scale = Math.min(1, maxEdge / Math.max(nw, nh));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(nw * scale));
+  c.height = Math.max(1, Math.round(nh * scale));
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.9);
+}
+
+/**
+ * Paints a museum seamless cyclorama studio backdrop (vertical sweep + soft overhead key spotlight
+ * + gentle perimeter falloff) so every artwork shares the exact same photographic environment.
+ */
+function paintStudioCyclorama(ctx, width, height, backdropId) {
+  const cfg = getStudioBackdropConfig(backdropId);
+  const maxDim = Math.max(width, height);
+
+  // 1. Seamless cyclorama vertical sweep
+  const sweep = ctx.createLinearGradient(0, 0, 0, height);
+  sweep.addColorStop(0, cfg.top);
+  sweep.addColorStop(0.68, cfg.swatch);
+  sweep.addColorStop(1, cfg.bottom);
+  ctx.fillStyle = sweep;
+  ctx.fillRect(0, 0, width, height);
+
+  // 2. Soft overhead gallery key spotlight
+  const spot = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.28,
+    maxDim * 0.04,
+    width * 0.5,
+    height * 0.34,
+    maxDim * 0.72
+  );
+  spot.addColorStop(0, cfg.spot);
+  spot.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = spot;
+  ctx.fillRect(0, 0, width, height);
+
+  // 3. Delicate studio edge vignette for photographic depth
+  const vig = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.48,
+    maxDim * 0.36,
+    width * 0.5,
+    height * 0.5,
+    maxDim * 0.86
+  );
+  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  vig.addColorStop(1, cfg.vignette);
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, width, height);
+
+  return cfg;
+}
+
+/**
+ * Finds the tight non-transparent bounding box of an isolated cutout canvas.
+ */
+function findAlphaBoundingBox(ctx, width, height, threshold = 24) {
+  const { data } = ctx.getImageData(0, 0, width, height);
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  let opaqueCount = 0;
+
+  for (let y = 0; y < height; y += 1) {
+    const rowOff = y * width * 4;
+    for (let x = 0; x < width; x += 1) {
+      if (data[rowOff + x * 4 + 3] >= threshold) {
+        opaqueCount += 1;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: maxX >= minX ? maxX - minX + 1 : 0,
+    height: maxY >= minY ? maxY - minY + 1 : 0,
+    coverage: opaqueCount / Math.max(1, width * height),
+  };
+}
+
+/**
+ * Draws a two-layer physically grounded studio drop shadow from a foreground canvas
+ * without double-drawing semi-transparent anti-aliased artwork edges.
+ */
+function drawTwoLayerStudioShadow(ctx, fgCanvas, drawX, drawY, drawW, drawH, shadowRgb, outMaxDim) {
+  const offscreenShift = Math.max(outMaxDim * 2, 4096);
+
+  // Pass 1: Soft ambient studio lift shadow
+  ctx.save();
+  ctx.shadowColor = `rgba(${shadowRgb}, 0.16)`;
+  ctx.shadowBlur = Math.max(8, Math.round(outMaxDim * 0.036));
+  ctx.shadowOffsetX = offscreenShift;
+  ctx.shadowOffsetY = Math.max(4, Math.round(outMaxDim * 0.017));
+  ctx.drawImage(fgCanvas, drawX - offscreenShift, drawY, drawW, drawH);
+  ctx.restore();
+
+  // Pass 2: Tight lower contact shadow to anchor piece in gallery light
+  ctx.save();
+  ctx.shadowColor = `rgba(${shadowRgb}, 0.12)`;
+  ctx.shadowBlur = Math.max(3, Math.round(outMaxDim * 0.011));
+  ctx.shadowOffsetX = offscreenShift;
+  ctx.shadowOffsetY = Math.max(2, Math.round(outMaxDim * 0.005));
+  ctx.drawImage(fgCanvas, drawX - offscreenShift, drawY, drawW, drawH);
+  ctx.restore();
+}
+
+/**
+ * Composites either an AI-isolated RGBA cutout (`mode: 'ai-cutout'`) or a full-bleed
+ * rectangular artwork (`mode: 'museum-mat'`) onto a uniform museum cyclorama backdrop
+ * with balanced archival margins, optional optical polish, and two-layer studio lighting shadows.
+ */
+export async function compositeArtworkOnBackdrop(
+  source,
+  {
+    mode = 'ai-cutout',
+    backdrop = 'gallery',
+    autoBalance = true,
+    rotate90 = 0,
+    tilt = 0,
+    trim = 0,
+    shadow = true,
+    fullMaxEdge = 2000,
+    thumbMaxEdge = 640,
+  } = {}
+) {
+  const img = await loadImageElement(source);
+  const nw = img.naturalWidth;
+  const nh = img.naturalHeight;
+  if (!nw || !nh) throw new Error('Image has zero dimensions.');
+
+  const rotSteps = ((Math.round(rotate90 / 90) % 4) + 4) % 4;
+  const swapped = rotSteps % 2 === 1;
+  const baseW = swapped ? nh : nw;
+  const baseH = swapped ? nw : nh;
+  const fgScale = Math.min(1, fullMaxEdge / Math.max(baseW, baseH));
+  const workW = Math.max(1, Math.round(baseW * fgScale));
+  const workH = Math.max(1, Math.round(baseH * fgScale));
+
+  const work = document.createElement('canvas');
+  work.width = workW;
+  work.height = workH;
+  const wctx = work.getContext('2d', { willReadFrequently: true });
+
+  const tiltDeg = clamp(Number(tilt) || 0, -12, 12);
+  const trimPct = mode === 'museum-mat' ? clamp(Number(trim) || 0, 0, 25) : 0;
+  const totalRad = (rotSteps * Math.PI) / 2 + (tiltDeg * Math.PI) / 180;
+  const tiltRadAbs = (Math.abs(tiltDeg) * Math.PI) / 180;
+  const aspectRatio = Math.max(workW / workH, workH / workW);
+  const tiltScale =
+    mode === 'museum-mat' && tiltDeg !== 0 ? Math.cos(tiltRadAbs) + Math.sin(tiltRadAbs) * aspectRatio : 1;
+  const trimScale = trimPct > 0 ? 1 / (1 - trimPct / 100) : 1;
+  const drawScale = fgScale * tiltScale * trimScale;
+
+  wctx.save();
+  wctx.translate(workW / 2, workH / 2);
+  wctx.rotate(totalRad);
+  wctx.scale(drawScale, drawScale);
+  wctx.imageSmoothingEnabled = true;
+  wctx.imageSmoothingQuality = 'high';
+  wctx.drawImage(img, -nw / 2, -nh / 2, nw, nh);
+  wctx.restore();
+
+  let fgCanvas = work;
+  if (mode === 'ai-cutout') {
+    const bbox = findAlphaBoundingBox(wctx, workW, workH, 24);
+    if (!bbox.width || !bbox.height || bbox.coverage < 0.012) {
+      const err = new Error('Background isolation could not find a clear subject — try Uniform Mat mode instead.');
+      err.code = 'EMPTY_CUTOUT';
+      throw err;
+    }
+    const cropped = document.createElement('canvas');
+    cropped.width = bbox.width;
+    cropped.height = bbox.height;
+    const cctx = cropped.getContext('2d', { willReadFrequently: true });
+    cctx.drawImage(work, bbox.minX, bbox.minY, bbox.width, bbox.height, 0, 0, bbox.width, bbox.height);
+    if (autoBalance) {
+      applyAutoStudioLevels(cctx, cropped.width, cropped.height);
+    }
+    fgCanvas = cropped;
+  } else if (autoBalance) {
+    applyAutoStudioLevels(wctx, workW, workH);
+  }
+
+  // Compute balanced museum margins (slightly weighted bottom margin for optical hanging balance)
+  const fgW = fgCanvas.width;
+  const fgH = fgCanvas.height;
+  const fgMax = Math.max(fgW, fgH);
+  const padX = Math.round(fgMax * (mode === 'museum-mat' ? 0.1 : 0.115));
+  const padTop = Math.round(fgMax * (mode === 'museum-mat' ? 0.095 : 0.105));
+  const padBottom = Math.round(fgMax * (mode === 'museum-mat' ? 0.11 : 0.125));
+
+  let rawOutW = fgW + padX * 2;
+  let rawOutH = fgH + padTop + padBottom;
+
+  // Gently harmonize extreme tall/wide slivers so plates sit rhythmically together in the gallery wall
+  const minAspect = 0.64;
+  const maxAspect = 1.62;
+  const curAspect = rawOutW / rawOutH;
+  if (curAspect < minAspect) {
+    rawOutW = Math.round(rawOutH * minAspect);
+  } else if (curAspect > maxAspect) {
+    rawOutH = Math.round(rawOutW / maxAspect);
+  }
+
+  const outScale = Math.min(1, fullMaxEdge / Math.max(rawOutW, rawOutH));
+  const outW = Math.max(1, Math.round(rawOutW * outScale));
+  const outH = Math.max(1, Math.round(rawOutH * outScale));
+  const drawW = Math.max(1, Math.round(fgW * outScale));
+  const drawH = Math.max(1, Math.round(fgH * outScale));
+  const drawX = Math.round((outW - drawW) / 2);
+  // Vertically center with subtle museum optical lift (~48% down instead of 50%)
+  const extraY = Math.max(0, outH - drawH);
+  const drawY = Math.round(extraY * 0.465);
+
+  const out = document.createElement('canvas');
+  out.width = outW;
+  out.height = outH;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  const cfg = paintStudioCyclorama(ctx, outW, outH, backdrop);
+
+  if (shadow) {
+    drawTwoLayerStudioShadow(ctx, fgCanvas, drawX, drawY, drawW, drawH, cfg.shadowRgb, Math.max(outW, outH));
+  }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(fgCanvas, drawX, drawY, drawW, drawH);
+
+  // Ultra-subtle archival paper edge definition on rectangular Uniform Mat frames
+  if (mode === 'museum-mat') {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.065)';
+    ctx.lineWidth = Math.max(1, Math.round(Math.max(outW, outH) / 1400));
+    ctx.strokeRect(drawX + 0.5, drawY + 0.5, drawW - 1, drawH - 1);
+    ctx.restore();
+  }
+
+  const [fullRes, thumbRes] = await renderCanvasToBlobs(out, fullMaxEdge, thumbMaxEdge);
+  return {
+    fullBlob: fullRes.blob,
+    thumbBlob: thumbRes.blob,
+    dataUrl: fullRes.dataUrl,
+    thumbDataUrl: thumbRes.dataUrl,
+    width: fullRes.width,
+    height: fullRes.height,
+    canvas: out,
+    fgCanvas,
+    backdrop: cfg.id,
+    backdropMode: mode,
+  };
 }
 
 /**

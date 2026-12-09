@@ -5,6 +5,9 @@
   "functions": {
     "api/generate-3d.js": {
       "maxDuration": 60
+    },
+    "api/studio-backdrop.js": {
+      "maxDuration": 30
     }
   },
   "headers": [

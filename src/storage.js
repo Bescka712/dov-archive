@@ -698,6 +698,10 @@ export async function createArtworkRecord(draft, localList) {
       label: a.label || `Angle ${idx + 2}`,
     }));
     const meta = { ...(draft.metadata || {}) };
+    if (draft.originalImageSrc && draft.originalImageSrc !== draft.imageSrc) {
+      meta.originalImageSrc = draft.originalImageSrc;
+      meta.originalThumbSrc = draft.originalThumbSrc || draft.originalImageSrc;
+    }
     if (storedAngles.length) meta.angles = storedAngles;
     if (draft.model3dFile) {
       meta.model3d = await uploadArtworkModel3D('local', draft.date?.slice(0, 4), draft.model3dFile, {
@@ -757,6 +761,18 @@ export async function createArtworkRecord(draft, localList) {
     }
   }
 
+  let uploadedOrigPath = null;
+  if (draft.originalFullBlob && draft.originalFullBlob !== fullBlob) {
+    const origPath = `${year}/${id}-orig.jpg`;
+    try {
+      await uploadBlobToStorage(origPath, draft.originalFullBlob);
+      uploadedOrigPath = origPath;
+      uploadedPaths.push(origPath);
+    } catch {
+      uploadedOrigPath = null;
+    }
+  }
+
   const uploadedAngles = [];
   let uploadedModel3d = null;
   try {
@@ -779,6 +795,9 @@ export async function createArtworkRecord(draft, localList) {
   }
 
   const finalMetadata = { ...(draft.metadata || {}) };
+  if (uploadedOrigPath) {
+    finalMetadata.originalImagePath = uploadedOrigPath;
+  }
   if (uploadedAngles.length) {
     finalMetadata.angles = serializeAnglesForStorage(uploadedAngles);
   }
@@ -855,18 +874,51 @@ export async function updateArtworkRecord(id, patch, localList) {
   return mapCloudRow(data);
 }
 
+export function getArtworkOriginalImageUrl(item) {
+  if (!item) return '';
+  if (item.metadata?.originalImagePath) {
+    return publicStorageUrl(item.metadata.originalImagePath);
+  }
+  if (item.metadata?.originalImageSrc) {
+    return item.metadata.originalImageSrc;
+  }
+  return item.imageSrc || '';
+}
+
+export function hasSavedOriginalPhoto(item) {
+  return Boolean(item?.metadata?.originalImagePath || item?.metadata?.originalImageSrc);
+}
+
 export async function replaceArtworkPrimaryImage(item, processed, localList) {
+  const studioPatch = {
+    ...(item.metadata?.studio || {}),
+    autoPolished: true,
+    tilt: 0,
+    trim: 0,
+  };
+  if (processed.backdrop) studioPatch.backdrop = processed.backdrop;
+  if (processed.backdropMode) studioPatch.backdropMode = processed.backdropMode;
+
   const nextMeta = {
     ...(item.metadata || {}),
     width: processed.width || item.metadata?.width,
     height: processed.height || item.metadata?.height,
-    studio: {
-      ...(item.metadata?.studio || {}),
-      autoPolished: true,
-      tilt: 0,
-      trim: 0,
-    },
+    studio: studioPatch,
   };
+
+  // Preserve the untouched original camera photo so the curator can always restore or re-frame later
+  if (isCloudConfigured) {
+    if (!nextMeta.originalImagePath && item.imagePath && !/^(https?:|data:|\/)/i.test(item.imagePath)) {
+      nextMeta.originalImagePath = item.imagePath;
+      if (item.thumbPath && !/^(https?:|data:|\/)/i.test(item.thumbPath)) {
+        nextMeta.originalThumbPath = item.thumbPath;
+      }
+    }
+  } else if (!nextMeta.originalImageSrc && item.imageSrc) {
+    nextMeta.originalImageSrc = item.imageSrc;
+    nextMeta.originalThumbSrc = item.thumbSrc || item.imageSrc;
+  }
+
   if (Array.isArray(nextMeta.angles)) {
     const serialized = serializeAnglesForStorage(nextMeta.angles);
     if (serialized.length) nextMeta.angles = serialized;
@@ -924,9 +976,83 @@ export async function replaceArtworkPrimaryImage(item, processed, localList) {
     throw error;
   }
 
-  const oldPaths = [item.imagePath, item.thumbPath].filter((p) => p && !/^(https?:|data:|\/)/i.test(p));
+  // Only remove intermediate replaced files — never delete the preserved originalImagePath backup!
+  const protectedOriginals = new Set([nextMeta.originalImagePath, nextMeta.originalThumbPath].filter(Boolean));
+  const oldPaths = [item.imagePath, item.thumbPath].filter(
+    (p) => p && !/^(https?:|data:|\/)/i.test(p) && !protectedOriginals.has(p)
+  );
   if (oldPaths.length) {
     supabase.storage.from(BUCKET).remove(oldPaths).catch(() => {});
+  }
+
+  return mapCloudRow(data);
+}
+
+export async function restoreArtworkOriginalImage(item, localList) {
+  if (!hasSavedOriginalPhoto(item)) throw new Error('No saved original photo backup found for this artwork.');
+
+  const nextMeta = { ...(item.metadata || {}) };
+  const nextStudio = { ...(nextMeta.studio || {}) };
+  delete nextStudio.backdrop;
+  delete nextStudio.backdropMode;
+  nextStudio.autoPolished = false;
+  nextStudio.tilt = 0;
+  nextStudio.trim = 0;
+  nextMeta.studio = nextStudio;
+
+  if (Array.isArray(nextMeta.angles)) {
+    const serialized = serializeAnglesForStorage(nextMeta.angles);
+    if (serialized.length) nextMeta.angles = serialized;
+    else delete nextMeta.angles;
+  }
+  if ('model3d' in nextMeta) {
+    const serializedModel = serializeModel3DForStorage(nextMeta.model3d);
+    if (serializedModel) nextMeta.model3d = serializedModel;
+    else delete nextMeta.model3d;
+  }
+
+  if (!isCloudConfigured) {
+    const origSrc = nextMeta.originalImageSrc;
+    const origThumb = nextMeta.originalThumbSrc || origSrc;
+    delete nextMeta.originalImageSrc;
+    delete nextMeta.originalThumbSrc;
+    const next = localList.map((a) =>
+      a.id === item.id
+        ? {
+            ...a,
+            imageSrc: origSrc,
+            thumbSrc: origThumb,
+            metadata: nextMeta,
+          }
+        : a
+    );
+    await idbSet('artworks', next);
+    return next.find((a) => a.id === item.id);
+  }
+
+  const origImagePath = nextMeta.originalImagePath;
+  const origThumbPath = nextMeta.originalThumbPath || null;
+  delete nextMeta.originalImagePath;
+  delete nextMeta.originalThumbPath;
+
+  const { data, error } = await supabase
+    .from('artworks')
+    .update({
+      image_path: origImagePath,
+      thumb_path: origThumbPath,
+      metadata: nextMeta,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', item.id)
+    .select()
+    .single();
+  if (error) throw error;
+
+  const studioPaths = [item.imagePath, item.thumbPath].filter(
+    (p) => p && !/^(https?:|data:|\/)/i.test(p) && p !== origImagePath && p !== origThumbPath
+  );
+  if (studioPaths.length) {
+    supabase.storage.from(BUCKET).remove(studioPaths).catch(() => {});
   }
 
   return mapCloudRow(data);
@@ -943,7 +1069,10 @@ export async function deleteArtworkRecord(item, localList) {
 
   const anglePaths = (item.metadata?.angles || []).flatMap((a) => [a.path, a.thumbPath]);
   const modelPath = item.metadata?.model3d?.path || null;
-  const paths = [item.imagePath, item.thumbPath, modelPath, ...anglePaths].filter((p) => p && !/^(https?:|data:|\/)/i.test(p));
+  const origPaths = [item.metadata?.originalImagePath, item.metadata?.originalThumbPath];
+  const paths = [...new Set([item.imagePath, item.thumbPath, modelPath, ...origPaths, ...anglePaths])].filter(
+    (p) => p && !/^(https?:|data:|\/)/i.test(p)
+  );
   if (paths.length) {
     await supabase.storage.from(BUCKET).remove(paths);
   }
@@ -1143,5 +1272,51 @@ export async function persistGenerated3DModel(artworkId, year, modelUrl, info = 
     inputCount,
   });
 }
+
+export async function requestStudioCutoutBlob(imageUrl) {
+  const authHeaders = await getCuratorAuthHeaders();
+  const res = await fetch('/api/studio-backdrop', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ imageUrl }),
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    const err = new Error(
+      'AI background isolation (/api/studio-backdrop) runs on your deployed Vercel site. Using Uniform Mat mode locally.'
+    );
+    err.code = 'API_UNAVAILABLE';
+    throw err;
+  }
+
+  const body = await res.json();
+  if (!res.ok || !body?.cutoutUrl) {
+    const err = new Error(body?.error || `Could not isolate artwork background (HTTP ${res.status}).`);
+    err.code = body?.code || 'CUTOUT_ERROR';
+    throw err;
+  }
+
+  // Fetch transparent cutout PNG directly from fal.media (CORS-enabled), with server proxy fallback
+  try {
+    const directRes = await fetch(body.cutoutUrl, { mode: 'cors' });
+    if (directRes.ok) {
+      return { blob: await directRes.blob(), model: body.model || 'fal-ai/birefnet/v2' };
+    }
+  } catch {
+    // Fall through to proxy
+  }
+
+  const params = new URLSearchParams({ action: 'proxy', url: body.cutoutUrl });
+  const proxyRes = await fetch(`/api/studio-backdrop?${params.toString()}`, { headers: authHeaders });
+  if (!proxyRes.ok) {
+    throw new Error(`Could not download cutout image (HTTP ${proxyRes.status}).`);
+  }
+  return { blob: await proxyRes.blob(), model: body.model || 'fal-ai/birefnet/v2' };
+}
+
 
 
