@@ -55,13 +55,16 @@ import {
   STUDIO_PAPER_FLATNESS,
   STUDIO_PRESETS,
   compositeArtworkOnBackdrop,
+  cropRectsEqual,
   getPaperFlatnessConfig,
   getStudioBackdropConfig,
   getStudioFrameConfig,
   getStudioImageStyle,
   hasCustomStudioSettings,
+  normalizeCropRect,
   normalizeStudioSettings,
   prepareImageForBackdropApi,
+  renderCroppedImagePreview,
   runStudioPolishOnImage,
 } from './studio.js';
 
@@ -189,6 +192,10 @@ const state = {
   lightboxAngleIdx: 0,
   lightboxAutoSpin: false,
   lightboxStudioDraft: null,
+  lightboxCropping: false,
+  lightboxCropRect: null, // active draggable { x, y, w, h } while cropping
+  lightboxCropPreview: null, // { itemId, cropKey, dataUrl, width, height, naturalWidth, naturalHeight }
+  lightboxCropDirty: false,
   lightboxAnglesBusy: false,
   lightboxBakeBusy: false,
   lightboxBackdropChoice: loadBackdropPrefs().backdrop,
@@ -197,7 +204,7 @@ const state = {
   lightboxBackdropBusy: false,
   lightboxBackdropStatus: '',
   lightboxBackdropDraft: null, // { mode, backdrop, processed }
-  lightboxCutoutCache: null, // { itemId, blob }
+  lightboxCutoutCache: null, // { itemId, geomKey, blob }
   lightboxGen3dQuality: 'rodin-pro',
   lightboxGen3dBusy: false,
   lightboxGen3dProgress: '',
@@ -242,8 +249,8 @@ function uid(prefix = 'q') {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function studioImgAttrs(item, studioOverride = null) {
-  const st = getStudioImageStyle(studioOverride || item?.metadata?.studio);
+function studioImgAttrs(item, studioOverride = null, opts = null) {
+  const st = getStudioImageStyle(studioOverride || item?.metadata?.studio, opts || undefined);
   const cls = `studio-plate-img${st.hasTransform ? ' has-studio-transform' : ''}`;
   const styleAttr = st.cssText ? ` style="${esc(st.cssText)}"` : '';
   return `class="${cls}"${styleAttr}`;
@@ -3587,14 +3594,88 @@ function toggleTurntableSpin() {
 function applyLiveStudioPreviewToLightbox() {
   const img = document.getElementById('lb-stage-img');
   if (!img || !state.lightboxStudioDraft) return;
-  const st = getStudioImageStyle(state.lightboxStudioDraft);
+  const hasBackdropPreview = Boolean(
+    state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === state.lightboxId
+  );
+  const aspectRatio =
+    img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : null;
+  const st = getStudioImageStyle(state.lightboxStudioDraft, { aspectRatio });
   img.style.filter = st.filter === 'none' ? '' : st.filter;
-  if (st.transform) {
+  // When a framed Studio Backdrop preview is open on stage, Straighten & Edge Trim re-composite inside the frame on slider release
+  if (!hasBackdropPreview && st.transform) {
     img.style.setProperty('--studio-transform', st.transform);
     img.classList.add('has-studio-transform');
   } else {
     img.style.removeProperty('--studio-transform');
     img.classList.remove('has-studio-transform');
+  }
+}
+
+async function syncLightboxCropPreview(target, crop) {
+  const cleanCrop = normalizeCropRect(crop);
+  if (!target || !cleanCrop) {
+    state.lightboxCropPreview = null;
+    return null;
+  }
+  const cropKey = JSON.stringify(cleanCrop);
+  if (
+    state.lightboxCropPreview &&
+    state.lightboxCropPreview.itemId === target.id &&
+    state.lightboxCropPreview.cropKey === cropKey
+  ) {
+    return state.lightboxCropPreview;
+  }
+  const origUrl = getArtworkOriginalImageUrl(target) || target.imageSrc;
+  const preview = await renderCroppedImagePreview(origUrl, cleanCrop, 1400);
+  state.lightboxCropPreview = {
+    itemId: target.id,
+    cropKey,
+    ...preview,
+  };
+  return state.lightboxCropPreview;
+}
+
+function updateCropOverlayDom(rect) {
+  const overlay = document.getElementById('lb-crop-overlay');
+  if (!overlay || !rect) return;
+  const x = rect.x * 100;
+  const y = rect.y * 100;
+  const w = rect.w * 100;
+  const h = rect.h * 100;
+  const right = Math.max(0, 100 - (x + w));
+  const bottom = Math.max(0, 100 - (y + h));
+
+  const topC = overlay.querySelector('.crop-curtain-top');
+  const botC = overlay.querySelector('.crop-curtain-bottom');
+  const leftC = overlay.querySelector('.crop-curtain-left');
+  const rightC = overlay.querySelector('.crop-curtain-right');
+  const box = overlay.querySelector('.crop-box');
+
+  if (topC) topC.style.height = `${y}%`;
+  if (botC) botC.style.height = `${bottom}%`;
+  if (leftC) {
+    leftC.style.top = `${y}%`;
+    leftC.style.height = `${h}%`;
+    leftC.style.width = `${x}%`;
+  }
+  if (rightC) {
+    rightC.style.top = `${y}%`;
+    rightC.style.height = `${h}%`;
+    rightC.style.width = `${right}%`;
+  }
+  if (box) {
+    box.style.left = `${x}%`;
+    box.style.top = `${y}%`;
+    box.style.width = `${w}%`;
+    box.style.height = `${h}%`;
+  }
+
+  const cropImg = document.getElementById('lb-crop-img');
+  const dimsEl = document.getElementById('lb-crop-dims');
+  if (cropImg && dimsEl && cropImg.naturalWidth && cropImg.naturalHeight) {
+    const pxW = Math.max(1, Math.round(cropImg.naturalWidth * rect.w));
+    const pxH = Math.max(1, Math.round(cropImg.naturalHeight * rect.h));
+    dimsEl.textContent = `${pxW} × ${pxH} px`;
   }
 }
 
@@ -3737,14 +3818,26 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
   const cfg = getStudioBackdropConfig(backdropId || state.lightboxBackdropChoice || state.backdropPrefs.backdrop);
   const flatCfg = getPaperFlatnessConfig(flatnessId || state.lightboxPaperFlatness || state.backdropPrefs.paperFlatness);
   const frameCfg = getStudioFrameConfig(frameId || state.lightboxFrameChoice || state.backdropPrefs.frame);
+  const sd = state.lightboxStudioDraft || normalizeStudioSettings(target.metadata?.studio);
+  const activeCrop = normalizeCropRect(sd.crop);
+  const activeTilt = sd.tilt || 0;
+  const activeTrim = sd.trim || 0;
+  const geomKey = JSON.stringify({ crop: activeCrop, tilt: activeTilt, trim: activeTrim });
+
   state.lightboxBackdropChoice = cfg.id;
   state.lightboxPaperFlatness = flatCfg.id;
   state.lightboxFrameChoice = frameCfg.id;
   state.lightboxBackdropBusy = true;
+  state.lightboxCropping = false;
   state.lightboxStageMode = 'photos';
   state.lightboxAngleIdx = 0;
 
-  const hasCachedCutout = state.lightboxCutoutCache && state.lightboxCutoutCache.itemId === target.id && state.lightboxCutoutCache.blob;
+  const hasCachedCutout = Boolean(
+    state.lightboxCutoutCache &&
+      state.lightboxCutoutCache.itemId === target.id &&
+      state.lightboxCutoutCache.geomKey === geomKey &&
+      state.lightboxCutoutCache.blob
+  );
   const frameSuffix = frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : '';
   state.lightboxBackdropStatus =
     mode === 'ai-cutout' && !hasCachedCutout
@@ -3757,13 +3850,18 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
     const sourceUrl = getArtworkOriginalImageUrl(target) || target.imageSrc;
     let effectiveMode = mode;
     let compSource = sourceUrl;
+    let sourceAlreadyCropped = false;
 
     if (effectiveMode === 'ai-cutout') {
       if (!hasCachedCutout) {
         try {
-          const apiInput = await prepareImageForBackdropApi(sourceUrl, 1600);
+          const apiInput = await prepareImageForBackdropApi(sourceUrl, 1600, {
+            crop: activeCrop,
+            tilt: activeTilt,
+            trim: activeTrim,
+          });
           const { blob } = await requestStudioCutoutBlob(apiInput);
-          state.lightboxCutoutCache = { itemId: target.id, blob };
+          state.lightboxCutoutCache = { itemId: target.id, geomKey, blob };
         } catch (cutErr) {
           if (cutErr?.code === 'API_UNAVAILABLE' || cutErr?.code === 'MISSING_FAL_KEY') {
             effectiveMode = 'museum-mat';
@@ -3773,23 +3871,29 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
           }
         }
       }
-      if (effectiveMode === 'ai-cutout' && state.lightboxCutoutCache?.itemId === target.id) {
+      if (
+        effectiveMode === 'ai-cutout' &&
+        state.lightboxCutoutCache?.itemId === target.id &&
+        state.lightboxCutoutCache?.geomKey === geomKey
+      ) {
         compSource = state.lightboxCutoutCache.blob;
+        sourceAlreadyCropped = true;
       }
     }
 
-    const sd = state.lightboxStudioDraft || normalizeStudioSettings(target.metadata?.studio);
     let processed;
     try {
       processed = await compositeArtworkOnBackdrop(compSource, {
         mode: effectiveMode,
         originalSource: sourceUrl,
+        crop: activeCrop,
+        sourceAlreadyCropped,
         backdrop: cfg.id,
         paperFlatness: flatCfg.id,
         frame: frameCfg.id,
         autoBalance: true,
-        tilt: effectiveMode === 'museum-mat' ? sd.tilt || 0 : 0,
-        trim: effectiveMode === 'museum-mat' ? sd.trim || 0 : 0,
+        tilt: activeTilt,
+        trim: activeTrim,
         shadow: true,
       });
     } catch (compErr) {
@@ -3799,12 +3903,14 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
         processed = await compositeArtworkOnBackdrop(sourceUrl, {
           mode: 'museum-mat',
           originalSource: sourceUrl,
+          crop: activeCrop,
+          sourceAlreadyCropped: false,
           backdrop: cfg.id,
           paperFlatness: flatCfg.id,
           frame: frameCfg.id,
           autoBalance: true,
-          tilt: sd.tilt || 0,
-          trim: sd.trim || 0,
+          tilt: activeTilt,
+          trim: activeTrim,
           shadow: true,
         });
       } else {
@@ -3821,6 +3927,7 @@ async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessI
       backdrop: cfg.id,
       paperFlatness: flatCfg.id,
       frame: frameCfg.id,
+      crop: activeCrop,
       paperProtected: Boolean(processed.paperProtected),
       protectionNote: processed.protectionNote || '',
       processed: { ...processed, palette },
@@ -3850,6 +3957,10 @@ function openLightbox(id, startEditing = false) {
   state.lightboxGen3dErrorCode = null;
   state.lightboxBackdropDraft = null;
   state.lightboxBackdropStatus = '';
+  state.lightboxCropping = false;
+  state.lightboxCropRect = null;
+  state.lightboxCropPreview = null;
+  state.lightboxCropDirty = false;
   state.confirmDeleteId = null;
   const item = getIndexedArtworks().find((x) => x.id === id);
   const model3d = getArtworkModel3D(item);
@@ -3880,6 +3991,10 @@ function closeLightbox() {
   state.lightboxStudioDraft = null;
   state.lightboxBackdropDraft = null;
   state.lightboxBackdropStatus = '';
+  state.lightboxCropping = false;
+  state.lightboxCropRect = null;
+  state.lightboxCropPreview = null;
+  state.lightboxCropDirty = false;
   state.lightboxGen3dError = null;
   state.lightboxGen3dErrorCode = null;
   state.confirmDeleteId = null;
@@ -3908,6 +4023,10 @@ function navigateLightbox(delta) {
   state.lightboxStudioDraft = null;
   state.lightboxBackdropDraft = null;
   state.lightboxBackdropStatus = '';
+  state.lightboxCropping = false;
+  state.lightboxCropRect = null;
+  state.lightboxCropPreview = null;
+  state.lightboxCropDirty = false;
   state.lightboxBackdropChoice = next?.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
   state.lightboxPaperFlatness = next?.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
   state.lightboxFrameChoice = next?.metadata?.studio?.frame || state.backdropPrefs.frame || 'none';
@@ -3935,19 +4054,43 @@ function renderLightbox() {
   const model3d = getArtworkModel3D(item);
   const backdropDraft =
     state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === item.id ? state.lightboxBackdropDraft : null;
-  const showing3D = Boolean(model3d && state.lightboxStageMode === '3d' && !backdropDraft);
+  const showingCrop = Boolean(state.lightboxEditing && isCurator && state.lightboxCropping);
+  const showing3D = Boolean(model3d && state.lightboxStageMode === '3d' && !backdropDraft && !showingCrop);
   if (showing3D) ensureModelViewerLoaded().catch(() => {});
 
-  const isTurntable = !showing3D && frames.length > 1;
+  const isTurntable = !showing3D && !showingCrop && frames.length > 1;
   const safeAngleIdx = Math.min(Math.max(0, state.lightboxAngleIdx || 0), frames.length - 1);
   state.lightboxAngleIdx = safeAngleIdx;
   const activeFrame = frames[safeAngleIdx] || frames[0];
-  const stageImageSrc = backdropDraft && safeAngleIdx === 0 ? backdropDraft.processed.dataUrl : activeFrame.imageSrc;
+  const cropPreview =
+    state.lightboxEditing && isCurator && state.lightboxCropPreview && state.lightboxCropPreview.itemId === item.id
+      ? state.lightboxCropPreview
+      : null;
+  const showUncroppedOrigPreview = Boolean(
+    state.lightboxEditing &&
+      isCurator &&
+      state.lightboxCropDirty &&
+      !cropPreview &&
+      !backdropDraft &&
+      safeAngleIdx === 0 &&
+      hasSavedOriginalPhoto(item)
+  );
+  const stageImageSrc =
+    backdropDraft && safeAngleIdx === 0
+      ? backdropDraft.processed.dataUrl
+      : cropPreview && safeAngleIdx === 0
+      ? cropPreview.dataUrl
+      : showUncroppedOrigPreview
+      ? getArtworkOriginalImageUrl(item)
+      : activeFrame.imageSrc;
+  const origCropUrl = getArtworkOriginalImageUrl(item) || item.imageSrc;
   const activeDeg = isTurntable ? Math.round((safeAngleIdx / frames.length) * 360) : 0;
 
   const activeStudio = state.lightboxEditing && state.lightboxStudioDraft ? state.lightboxStudioDraft : item.metadata?.studio;
+  const stageImgAspect =
+    cropPreview && cropPreview.width && cropPreview.height ? cropPreview.width / cropPreview.height : null;
 
-  const stageModeSwitchHtml = model3d
+  const stageModeSwitchHtml = model3d && !showingCrop
     ? `
       <div class="stage-mode-switch" role="tablist" aria-label="Switch between 3D model and photos">
         <button type="button" class="stage-mode-pill ${showing3D ? 'is-active' : ''}" data-lb-stage-mode="3d">◇ 3D Model</button>
@@ -4028,7 +4171,43 @@ function renderLightbox() {
     `
     : '';
 
-  const stageMainHtml = showing3D
+  const stageMainHtml = showingCrop
+    ? `
+      <div class="lightbox-image-area is-cropping">
+        <div class="turntable-hint-pill is-crop-hint" aria-live="polite">
+          <span aria-hidden="true">✂</span>
+          <span>Drag to crop · <strong id="lb-crop-dims">Original</strong></span>
+        </div>
+        <div class="lightbox-frame-mount is-cropping">
+          <div class="crop-stage-wrap">
+            <img id="lb-crop-img" src="${esc(origCropUrl)}" alt="${esc(item.title)} — original photo" draggable="false" />
+            <div id="lb-crop-overlay" class="crop-stage-overlay" role="application" aria-label="Crop selection on original photo">
+              <div class="crop-curtain crop-curtain-top"></div>
+              <div class="crop-curtain crop-curtain-bottom"></div>
+              <div class="crop-curtain crop-curtain-left"></div>
+              <div class="crop-curtain crop-curtain-right"></div>
+              <div class="crop-box" data-crop-handle="move">
+                <div class="crop-grid" aria-hidden="true">
+                  <span class="crop-grid-v1"></span>
+                  <span class="crop-grid-v2"></span>
+                  <span class="crop-grid-h1"></span>
+                  <span class="crop-grid-h2"></span>
+                </div>
+                <button type="button" class="crop-handle is-nw" data-crop-handle="nw" aria-label="Resize top-left corner"></button>
+                <button type="button" class="crop-handle is-n" data-crop-handle="n" aria-label="Resize top edge"></button>
+                <button type="button" class="crop-handle is-ne" data-crop-handle="ne" aria-label="Resize top-right corner"></button>
+                <button type="button" class="crop-handle is-e" data-crop-handle="e" aria-label="Resize right edge"></button>
+                <button type="button" class="crop-handle is-se" data-crop-handle="se" aria-label="Resize bottom-right corner"></button>
+                <button type="button" class="crop-handle is-s" data-crop-handle="s" aria-label="Resize bottom edge"></button>
+                <button type="button" class="crop-handle is-sw" data-crop-handle="sw" aria-label="Resize bottom-left corner"></button>
+                <button type="button" class="crop-handle is-w" data-crop-handle="w" aria-label="Resize left edge"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `
+    : showing3D
     ? `
       <div class="lightbox-3d-area">
         <div class="turntable-hint-pill">
@@ -4063,7 +4242,7 @@ function renderLightbox() {
       ${model3dDockHtml}
     `
     : `
-      <div class="lightbox-image-area protected-media${isTurntable ? ' is-turntable' : ''}${model3d || backdropDraft ? ' has-mode-switch' : ''}">
+      <div class="lightbox-image-area protected-media${isTurntable ? ' is-turntable' : ''}${model3d || backdropDraft || cropPreview ? ' has-mode-switch' : ''}">
         ${
           backdropDraft
             ? `<div class="turntable-hint-pill is-backdrop-preview" aria-live="polite">
@@ -4078,7 +4257,14 @@ function renderLightbox() {
                      : backdropDraft.mode === 'ai-cutout'
                      ? 'Smart Cutout'
                      : 'Paper & Mat'
-                 } · ${esc(getPaperFlatnessConfig(backdropDraft.paperFlatness).shortLabel)}) · Unsaved</span>
+                 } · ${esc(getPaperFlatnessConfig(backdropDraft.paperFlatness).shortLabel)}${
+                   backdropDraft.crop ? ' · Cropped' : ''
+                 }) · Unsaved</span>
+               </div>`
+            : cropPreview && safeAngleIdx === 0
+            ? `<div class="turntable-hint-pill is-backdrop-preview" aria-live="polite">
+                 <span aria-hidden="true">✂</span>
+                 <span>Cropped original preview · Straighten &amp; Edge Trim apply inside crop</span>
                </div>`
             : isTurntable
             ? `<div class="turntable-hint-pill" aria-live="polite">
@@ -4089,7 +4275,7 @@ function renderLightbox() {
         }
         ${stageModeSwitchHtml}
         <div class="lightbox-frame-mount">
-          <img id="lb-stage-img" ${backdropDraft ? 'class="studio-plate-img"' : studioImgAttrs(item, activeStudio)} src="${esc(stageImageSrc)}" alt="${esc(item.title)}" draggable="false" />
+          <img id="lb-stage-img" ${backdropDraft ? 'class="studio-plate-img"' : studioImgAttrs(item, activeStudio, stageImgAspect ? { aspectRatio: stageImgAspect } : null)} src="${esc(stageImageSrc)}" alt="${esc(item.title)}" draggable="false" />
         </div>
         <span class="img-protect-shield" aria-hidden="true"></span>
       </div>
@@ -4099,14 +4285,29 @@ function renderLightbox() {
   const stageHtml = `
     <div class="lightbox-stage">
       ${stageMainHtml}
-      <div class="lightbox-stage-bar">
-        <span>${pos >= 0 ? `PLATE ${pos + 1} / ${list.length}` : esc(item.call.full)}${model3d ? ' · 3D MODEL' : frames.length > 1 ? ` · 3D (${frames.length} ANGLES)` : ''}</span>
-        <div style="display:flex;gap:0.4rem;align-items:center;">
-          <button class="btn btn-sm" type="button" data-lb-nav="-1" ${list.length < 2 ? 'disabled' : ''}>← Prev</button>
-          <button class="btn btn-sm" type="button" data-lb-nav="1" ${list.length < 2 ? 'disabled' : ''}>Next →</button>
-          <button class="btn btn-ghost btn-sm lb-mobile-close" type="button" data-lb-close aria-label="Close lightbox">✕</button>
+      ${
+        showingCrop
+          ? `
+        <div class="lightbox-stage-bar is-cropping-bar">
+          <span>CROP ORIGINAL PHOTO</span>
+          <div class="crop-stage-actions">
+            <button class="btn btn-sm" type="button" data-lb-crop-reset>Reset Full</button>
+            <button class="btn btn-sm" type="button" data-lb-cancel-crop>Cancel</button>
+            <button class="btn btn-primary btn-sm" type="button" data-lb-apply-crop>✓ Apply Crop</button>
+          </div>
         </div>
-      </div>
+      `
+          : `
+        <div class="lightbox-stage-bar">
+          <span>${pos >= 0 ? `PLATE ${pos + 1} / ${list.length}` : esc(item.call.full)}${model3d ? ' · 3D MODEL' : frames.length > 1 ? ` · 3D (${frames.length} ANGLES)` : ''}</span>
+          <div style="display:flex;gap:0.4rem;align-items:center;">
+            <button class="btn btn-sm" type="button" data-lb-nav="-1" ${list.length < 2 ? 'disabled' : ''}>← Prev</button>
+            <button class="btn btn-sm" type="button" data-lb-nav="1" ${list.length < 2 ? 'disabled' : ''}>Next →</button>
+            <button class="btn btn-ghost btn-sm lb-mobile-close" type="button" data-lb-close aria-label="Close lightbox">✕</button>
+          </div>
+        </div>
+      `
+      }
     </div>
   `;
 
@@ -4151,11 +4352,19 @@ function renderLightbox() {
           <div class="edit-backdrop-box">
             <div class="edit-acquisition-head">
               <span class="mono edit-acquisition-label">UNIFORM STUDIO BACKDROP &amp; FRAMING</span>
-              ${
-                savedOrigAvailable && !backdropDraft
-                  ? `<button type="button" class="editorial-link edit-reset-acq" data-lb-restore-original ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}>Restore Original</button>`
-                  : ''
-              }
+              <div class="edit-head-actions">
+                <button
+                  type="button"
+                  class="editorial-link edit-reset-acq"
+                  data-lb-start-crop
+                  ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
+                >${sd.crop ? '✂ Edit Crop' : '✂ Crop Original'}</button>
+                ${
+                  savedOrigAvailable && !backdropDraft
+                    ? `<button type="button" class="editorial-link edit-reset-acq" data-lb-restore-original ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}>Restore Original</button>`
+                    : ''
+                }
+              </div>
             </div>
             <div class="backdrop-swatch-strip" role="radiogroup" aria-label="Choose uniform studio backdrop">
               ${STUDIO_BACKDROPS.map(
@@ -4385,6 +4594,27 @@ function renderLightbox() {
               `
               ).join('')}
             </div>
+            <div class="edit-studio-crop-row">
+              <button
+                type="button"
+                class="studio-action-pill ${state.lightboxCropping || sd.crop ? 'is-active' : ''}"
+                data-lb-start-crop
+                ${state.lightboxBakeBusy || state.lightboxBackdropBusy ? 'disabled' : ''}
+                title="Crop directly on the untouched original photo before straightening or edge trimming"
+              >
+                ${state.lightboxCropping ? '✂ Cropping Original…' : sd.crop ? '✂ Edit Original Crop' : '✂ Crop Original'}
+              </button>
+              ${
+                sd.crop
+                  ? `<button type="button" class="studio-action-pill" data-lb-clear-crop ${state.lightboxBakeBusy || state.lightboxBackdropBusy ? 'disabled' : ''}>Clear Crop</button>`
+                  : ''
+              }
+            </div>
+            ${
+              sd.crop
+                ? `<div class="backdrop-note-chip is-info">✓ Cropped to ${Math.round(sd.crop.w * 100)}% × ${Math.round(sd.crop.h * 100)}% of original — Straighten &amp; Edge Trim apply within this crop.</div>`
+                : ''
+            }
             <div class="studio-sliders-grid">
               <label class="studio-slider-field">
                 <span>Exposure <strong id="lb-sv-exposure">${sd.exposure >= 0 ? `+${sd.exposure}` : sd.exposure}%</strong></span>
@@ -4495,6 +4725,26 @@ function renderLightbox() {
         </form>
       </div>
     `;
+    if (showingCrop && state.lightboxCropRect) {
+      updateCropOverlayDom(state.lightboxCropRect);
+      const cropImg = document.getElementById('lb-crop-img');
+      if (cropImg && !cropImg.complete) {
+        cropImg.addEventListener(
+          'load',
+          () => {
+            if (state.lightboxCropping && state.lightboxCropRect) {
+              updateCropOverlayDom(state.lightboxCropRect);
+            }
+          },
+          { once: true }
+        );
+      }
+    } else if (state.lightboxStudioDraft) {
+      const stageImg = document.getElementById('lb-stage-img');
+      if (stageImg && !stageImg.complete) {
+        stageImg.addEventListener('load', () => applyLiveStudioPreviewToLightbox(), { once: true });
+      }
+    }
     return;
   }
 
@@ -5994,11 +6244,38 @@ function bindEvents() {
     showToast('Restored sample artworks.');
   });
 
-  // Lightbox events (incl. interactive 360° turntable drag/swipe + live Studio Polish)
+  // Lightbox events (incl. interactive original-photo crop, 360° turntable drag/swipe + live Studio Polish)
   const lbOverlay = document.getElementById('lightbox-overlay');
 
+  let cropDrag = null;
   let ttDrag = null;
   lbOverlay.addEventListener('pointerdown', (e) => {
+    const cropHandleEl = e.target.closest('[data-crop-handle]');
+    if (cropHandleEl && state.lightboxCropping && state.lightboxCropRect && e.button <= 0) {
+      const overlay = document.getElementById('lb-crop-overlay');
+      const cropImg = document.getElementById('lb-crop-img');
+      const bounds = (cropImg || overlay)?.getBoundingClientRect();
+      if (!overlay || !bounds || bounds.width < 10 || bounds.height < 10) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const handle = cropHandleEl.getAttribute('data-crop-handle') || 'move';
+      cropDrag = {
+        overlay,
+        pointerId: e.pointerId,
+        handle,
+        startX: e.clientX,
+        startY: e.clientY,
+        boxW: bounds.width,
+        boxH: bounds.height,
+        startRect: { ...state.lightboxCropRect },
+      };
+      overlay.classList.add('is-dragging');
+      lbOverlay.classList.add('is-crop-dragging');
+      try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+      try { overlay.setPointerCapture(e.pointerId); } catch {}
+      return;
+    }
+
     const area = e.target.closest('.lightbox-image-area.is-turntable');
     if (!area || e.button > 0) return;
     const item = getIndexedArtworks().find((x) => x.id === state.lightboxId);
@@ -6020,6 +6297,33 @@ function bindEvents() {
   });
 
   lbOverlay.addEventListener('pointermove', (e) => {
+    if (cropDrag && e.pointerId === cropDrag.pointerId) {
+      e.preventDefault();
+      const dx = (e.clientX - cropDrag.startX) / cropDrag.boxW;
+      const dy = (e.clientY - cropDrag.startY) / cropDrag.boxH;
+      const sr = cropDrag.startRect;
+      const minSize = 0.08;
+      let next;
+      if (cropDrag.handle === 'move') {
+        const nx = Math.min(Math.max(0, sr.x + dx), Math.max(0, 1 - sr.w));
+        const ny = Math.min(Math.max(0, sr.y + dy), Math.max(0, 1 - sr.h));
+        next = { x: nx, y: ny, w: sr.w, h: sr.h };
+      } else {
+        let x1 = sr.x;
+        let y1 = sr.y;
+        let x2 = sr.x + sr.w;
+        let y2 = sr.y + sr.h;
+        if (cropDrag.handle.includes('w')) x1 = Math.min(Math.max(0, sr.x + dx), x2 - minSize);
+        if (cropDrag.handle.includes('e')) x2 = Math.max(Math.min(1, sr.x + sr.w + dx), x1 + minSize);
+        if (cropDrag.handle.includes('n')) y1 = Math.min(Math.max(0, sr.y + dy), y2 - minSize);
+        if (cropDrag.handle.includes('s')) y2 = Math.max(Math.min(1, sr.y + sr.h + dy), y1 + minSize);
+        next = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+      }
+      state.lightboxCropRect = next;
+      updateCropOverlayDom(next);
+      return;
+    }
+
     if (!ttDrag || e.pointerId !== ttDrag.pointerId) return;
     const dx = e.clientX - ttDrag.startX;
     const dy = e.clientY - ttDrag.startY;
@@ -6039,14 +6343,20 @@ function bindEvents() {
     setLightboxAngle(ttDrag.startIdx + stepDelta, ttDrag.item);
   });
 
-  const endTurntableDrag = (e) => {
-    if (!ttDrag) return;
-    if (e && ttDrag.pointerId !== undefined && e.pointerId !== ttDrag.pointerId) return;
-    ttDrag.area.classList.remove('is-dragging');
-    ttDrag = null;
+  const endLightboxDrags = (e) => {
+    if (cropDrag && (!e || cropDrag.pointerId === undefined || e.pointerId === cropDrag.pointerId)) {
+      cropDrag.overlay?.classList.remove('is-dragging');
+      lbOverlay.classList.remove('is-crop-dragging');
+      cropDrag = null;
+    }
+    if (ttDrag && (!e || ttDrag.pointerId === undefined || e.pointerId === ttDrag.pointerId)) {
+      ttDrag.area.classList.remove('is-dragging');
+      ttDrag = null;
+    }
   };
-  lbOverlay.addEventListener('pointerup', endTurntableDrag);
-  lbOverlay.addEventListener('pointercancel', endTurntableDrag);
+  lbOverlay.addEventListener('pointerup', endLightboxDrags);
+  lbOverlay.addEventListener('pointercancel', endLightboxDrags);
+  window.addEventListener('pointerup', endLightboxDrags);
 
   lbOverlay.addEventListener('input', (e) => {
     if (e.target.id === 'lb-angle-scrubber') {
@@ -6197,9 +6507,128 @@ function bindEvents() {
       return;
     }
 
-    if (e.target.closest('[data-lb-reset-studio]') && state.auth.isCurator) {
-      state.lightboxStudioDraft = normalizeStudioSettings({ preset: 'museum' });
+    if (e.target.closest('[data-lb-start-crop]') && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      stopTurntableSpin();
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target) return;
+      if (!state.lightboxStudioDraft) {
+        state.lightboxStudioDraft = normalizeStudioSettings(target.metadata?.studio);
+      }
+      const savedCrop = normalizeCropRect(state.lightboxStudioDraft.crop);
+      state.lightboxCropping = true;
+      state.lightboxStageMode = 'photos';
+      state.lightboxAngleIdx = 0;
+      state.lightboxCropRect = savedCrop ? { ...savedCrop } : { x: 0.06, y: 0.06, w: 0.88, h: 0.88 };
       renderLightbox();
+      if (window.innerWidth < 900) {
+        const panel = document.getElementById('lightbox-panel');
+        if (panel) panel.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-crop-reset]') && state.auth.isCurator && state.lightboxCropping) {
+      state.lightboxCropRect = { x: 0, y: 0, w: 1, h: 1 };
+      updateCropOverlayDom(state.lightboxCropRect);
+      return;
+    }
+
+    if (e.target.closest('[data-lb-cancel-crop]') && state.auth.isCurator) {
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      renderLightbox();
+      return;
+    }
+
+    if (e.target.closest('[data-lb-apply-crop]') && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target || !state.lightboxCropRect) return;
+      if (!state.lightboxStudioDraft) {
+        state.lightboxStudioDraft = normalizeStudioSettings(target.metadata?.studio);
+      }
+      const nextCrop = normalizeCropRect(state.lightboxCropRect);
+      state.lightboxStudioDraft.crop = nextCrop;
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropDirty = !cropRectsEqual(nextCrop, target.metadata?.studio?.crop);
+      state.lightboxCutoutCache = null;
+
+      try {
+        await syncLightboxCropPreview(target, nextCrop);
+      } catch (err) {
+        state.lightboxCropPreview = null;
+        showToast(err?.message || 'Could not preview crop on original photo.');
+      }
+
+      if (state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+        const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+        await previewLightboxStudioBackdrop(
+          target,
+          previewMode,
+          state.lightboxBackdropChoice,
+          state.lightboxPaperFlatness,
+          state.lightboxFrameChoice
+        );
+      } else {
+        renderLightbox();
+        showToast(
+          nextCrop
+            ? 'Crop applied — Straighten, Edge Trim & Studio Framing now work inside your crop.'
+            : 'Reset crop to full original photo.'
+        );
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-clear-crop]') && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target) return;
+      if (!state.lightboxStudioDraft) {
+        state.lightboxStudioDraft = normalizeStudioSettings(target.metadata?.studio);
+      }
+      state.lightboxStudioDraft.crop = null;
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropPreview = null;
+      state.lightboxCropDirty = !cropRectsEqual(null, target.metadata?.studio?.crop);
+      state.lightboxCutoutCache = null;
+
+      if (state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+        const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+        await previewLightboxStudioBackdrop(
+          target,
+          previewMode,
+          state.lightboxBackdropChoice,
+          state.lightboxPaperFlatness,
+          state.lightboxFrameChoice
+        );
+      } else {
+        renderLightbox();
+        showToast('Cleared crop — showing full original photo.');
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-reset-studio]') && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      state.lightboxStudioDraft = normalizeStudioSettings({ preset: 'museum' });
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropPreview = null;
+      state.lightboxCropDirty = !cropRectsEqual(null, target?.metadata?.studio?.crop);
+      state.lightboxCutoutCache = null;
+      if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+        const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+        await previewLightboxStudioBackdrop(
+          target,
+          previewMode,
+          state.lightboxBackdropChoice,
+          state.lightboxPaperFlatness,
+          state.lightboxFrameChoice
+        );
+      } else {
+        renderLightbox();
+      }
       return;
     }
 
@@ -6338,6 +6767,11 @@ function bindEvents() {
         state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
         state.lightboxStudioDraft = normalizeStudioSettings(updated.metadata?.studio);
         state.lightboxBackdropDraft = null;
+        state.lightboxCropping = false;
+        state.lightboxCropRect = null;
+        state.lightboxCropPreview = null;
+        state.lightboxCropDirty = false;
+        state.lightboxCutoutCache = null;
         state.lightboxAngleIdx = 0;
         renderApp();
         const cfg = getStudioBackdropConfig(draft.backdrop);
@@ -6364,6 +6798,11 @@ function bindEvents() {
         state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
         state.lightboxStudioDraft = normalizeStudioSettings(updated.metadata?.studio);
         state.lightboxBackdropDraft = null;
+        state.lightboxCropping = false;
+        state.lightboxCropRect = null;
+        state.lightboxCropPreview = null;
+        state.lightboxCropDirty = false;
+        state.lightboxCutoutCache = null;
         state.lightboxAngleIdx = 0;
         renderApp();
         showToast('Restored original untouched camera photo.');
@@ -6382,26 +6821,46 @@ function bindEvents() {
       if (!target) return;
       const isRot90 = Boolean(e.target.closest('[data-lb-rotate-90]'));
       const sd = state.lightboxStudioDraft || normalizeStudioSettings(target.metadata?.studio);
+      const activeCrop = normalizeCropRect(sd.crop);
+      const useOrig = !isRot90 && Boolean(state.lightboxCropDirty || (activeCrop && !target.metadata?.studio?.backdrop));
+      const sourceUrl = useOrig ? getArtworkOriginalImageUrl(target) || target.imageSrc : target.imageSrc;
       state.lightboxBakeBusy = true;
       renderLightbox();
       try {
-        const processed = await runStudioPolishOnImage(target.imageSrc, {
+        const processed = await runStudioPolishOnImage(sourceUrl, {
+          crop: useOrig ? activeCrop : null,
           autoBalance: !isRot90,
           rotate90: isRot90 ? 90 : 0,
           tilt: isRot90 ? 0 : sd.tilt || 0,
           trim: isRot90 ? 0 : sd.trim || 0,
         });
         const palette = processed.canvas ? extractPigmentPalette(processed.canvas, 5) : target.palette;
+        const replacePayload = { ...processed, palette };
+        if (!useOrig && !isRot90) {
+          delete replacePayload.crop;
+        }
         const updated = await replaceArtworkPrimaryImage(
           target,
-          { ...processed, palette },
+          replacePayload,
           state.artworks
         );
         state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
         state.lightboxStudioDraft = normalizeStudioSettings(updated.metadata?.studio);
+        state.lightboxBackdropDraft = null;
+        state.lightboxCropping = false;
+        state.lightboxCropRect = null;
+        state.lightboxCropPreview = null;
+        state.lightboxCropDirty = false;
+        state.lightboxCutoutCache = null;
         state.lightboxAngleIdx = 0;
         renderApp();
-        showToast(isRot90 ? 'Rotated photo 90° and saved.' : 'Applied Studio Auto White-Balance & saved crisp photo.');
+        showToast(
+          isRot90
+            ? 'Rotated photo 90° and saved.'
+            : activeCrop
+            ? 'Baked crop, straighten & Auto White-Balance — original photo preserved.'
+            : 'Applied Studio Auto White-Balance & saved crisp photo.'
+        );
       } catch (err) {
         showToast(err?.message || 'Could not process photo for studio bake.');
       } finally {
@@ -6514,6 +6973,10 @@ function bindEvents() {
       const target = state.artworks.find((x) => x.id === state.lightboxId);
       state.lightboxEditing = true;
       state.lightboxStudioDraft = normalizeStudioSettings(target?.metadata?.studio);
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropPreview = null;
+      state.lightboxCropDirty = false;
       renderLightbox();
       if (window.innerWidth < 900) {
         const side = document.querySelector('#lightbox-panel .lightbox-side');
@@ -6532,6 +6995,10 @@ function bindEvents() {
       state.lightboxEditing = false;
       state.lightboxStudioDraft = null;
       state.lightboxBackdropDraft = null;
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropPreview = null;
+      state.lightboxCropDirty = false;
       renderLightbox();
       return;
     }
@@ -6585,6 +7052,26 @@ function bindEvents() {
       const form = e.target.closest('#lb-edit-form');
       const modeInput = form?.querySelector('input[name="customSoldMode"]');
       if (modeInput) modeInput.value = e.target.value === 'sold' ? 'sold' : 'available';
+      return;
+    }
+
+    if (
+      e.target.matches('[data-lb-studio-slider="tilt"], [data-lb-studio-slider="trim"]') &&
+      state.auth.isCurator &&
+      !state.lightboxBackdropBusy &&
+      !state.lightboxBakeBusy
+    ) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+        const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+        await previewLightboxStudioBackdrop(
+          target,
+          previewMode,
+          state.lightboxBackdropChoice,
+          state.lightboxPaperFlatness,
+          state.lightboxFrameChoice
+        );
+      }
       return;
     }
 
@@ -6677,7 +7164,7 @@ function bindEvents() {
   lbOverlay.addEventListener('submit', async (e) => {
     if (e.target.id !== 'lb-edit-form' || !state.auth.isCurator) return;
     e.preventDefault();
-    const target = state.artworks.find((x) => x.id === state.lightboxId);
+    let target = state.artworks.find((x) => x.id === state.lightboxId);
     if (!target) return;
     const fd = new FormData(e.target);
     const newDate = String(fd.get('date') || '').trim();
@@ -6689,51 +7176,99 @@ function bindEvents() {
       return;
     }
 
-    const soldMode = String(fd.get('customSoldMode') || 'auto');
-
-    const nextMeta = { ...(target.metadata || {}) };
-    if (parsedPrice.empty) delete nextMeta.customPrice;
-    else nextMeta.customPrice = parsedPrice.value;
-
-    if (soldMode === 'sold') nextMeta.customSold = true;
-    else if (soldMode === 'available') nextMeta.customSold = false;
-    else delete nextMeta.customSold;
-
-    if (state.lightboxStudioDraft) {
-      const cleanStudio = normalizeStudioSettings(state.lightboxStudioDraft);
-      if (hasCustomStudioSettings(cleanStudio) || cleanStudio.autoPolished) {
-        nextMeta.studio = cleanStudio;
-      } else {
-        delete nextMeta.studio;
+    // If curator hit Save while crop overlay was still open, include that crop rect
+    if (state.lightboxCropping && state.lightboxCropRect) {
+      if (!state.lightboxStudioDraft) {
+        state.lightboxStudioDraft = normalizeStudioSettings(target.metadata?.studio);
       }
+      const nextCrop = normalizeCropRect(state.lightboxCropRect);
+      state.lightboxStudioDraft.crop = nextCrop;
+      state.lightboxCropDirty = !cropRectsEqual(nextCrop, target.metadata?.studio?.crop);
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
     }
 
-    if (newDate && newDate !== target.date) {
-      nextMeta.dateSource = 'MANUAL';
-      nextMeta.dateSourceLabel = 'Edited in catalog';
-      nextMeta.dateConfidence = 'high';
-    }
-
-    const patch = {
-      title: String(fd.get('title') || '').trim() || target.title,
-      date: newDate || target.date,
-      subject: String(fd.get('subject') || target.subject),
-      medium: String(fd.get('medium') || '').trim(),
-      paper: String(fd.get('paper') || '').trim(),
-      story: String(fd.get('story') || '').trim(),
-      tags: String(fd.get('tags') || '').split(',').map((t) => t.trim()).filter(Boolean),
-      metadata: nextMeta,
-    };
+    const soldMode = String(fd.get('customSoldMode') || 'auto');
+    let cleanStudio = state.lightboxStudioDraft ? normalizeStudioSettings(state.lightboxStudioDraft) : null;
+    const cropChanged = Boolean(
+      cleanStudio && (state.lightboxCropDirty || !cropRectsEqual(cleanStudio.crop, target.metadata?.studio?.crop))
+    );
 
     try {
+      let bakedCrop = false;
+      if (cropChanged) {
+        const origUrl = getArtworkOriginalImageUrl(target) || target.imageSrc;
+        if (!cleanStudio.crop && !cleanStudio.tilt && !cleanStudio.trim && hasSavedOriginalPhoto(target)) {
+          target = await restoreArtworkOriginalImage(target, state.artworks);
+        } else {
+          const processed = await runStudioPolishOnImage(origUrl, {
+            crop: cleanStudio.crop,
+            autoBalance: false,
+            tilt: cleanStudio.tilt || 0,
+            trim: cleanStudio.trim || 0,
+          });
+          const palette = processed.canvas ? extractPigmentPalette(processed.canvas, 5) : target.palette;
+          target = await replaceArtworkPrimaryImage(target, { ...processed, palette }, state.artworks);
+        }
+        state.artworks = state.artworks.map((a) => (a.id === target.id ? target : a));
+        cleanStudio = {
+          ...cleanStudio,
+          tilt: 0,
+          trim: 0,
+          autoPolished: Boolean(target.metadata?.studio?.autoPolished),
+        };
+        delete cleanStudio.backdrop;
+        delete cleanStudio.backdropMode;
+        delete cleanStudio.frame;
+        bakedCrop = true;
+      }
+
+      const nextMeta = { ...(target.metadata || {}) };
+      if (parsedPrice.empty) delete nextMeta.customPrice;
+      else nextMeta.customPrice = parsedPrice.value;
+
+      if (soldMode === 'sold') nextMeta.customSold = true;
+      else if (soldMode === 'available') nextMeta.customSold = false;
+      else delete nextMeta.customSold;
+
+      if (cleanStudio) {
+        if (hasCustomStudioSettings(cleanStudio) || cleanStudio.autoPolished) {
+          nextMeta.studio = cleanStudio;
+        } else {
+          delete nextMeta.studio;
+        }
+      }
+
+      if (newDate && newDate !== target.date) {
+        nextMeta.dateSource = 'MANUAL';
+        nextMeta.dateSourceLabel = 'Edited in catalog';
+        nextMeta.dateConfidence = 'high';
+      }
+
+      const patch = {
+        title: String(fd.get('title') || '').trim() || target.title,
+        date: newDate || target.date,
+        subject: String(fd.get('subject') || target.subject),
+        medium: String(fd.get('medium') || '').trim(),
+        paper: String(fd.get('paper') || '').trim(),
+        story: String(fd.get('story') || '').trim(),
+        tags: String(fd.get('tags') || '').split(',').map((t) => t.trim()).filter(Boolean),
+        metadata: nextMeta,
+      };
+
       const updated = await updateArtworkRecord(target.id, patch, state.artworks);
       state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
       state.lightboxEditing = false;
       state.lightboxStudioDraft = null;
       state.lightboxBackdropDraft = null;
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropPreview = null;
+      state.lightboxCropDirty = false;
+      state.lightboxCutoutCache = null;
       renderApp();
       renderLightbox();
-      showToast('Catalog card & studio grade saved.');
+      showToast(bakedCrop ? 'Crop, straighten & catalog card saved — original photo preserved.' : 'Catalog card & studio grade saved.');
     } catch (err) {
       showToast(err?.message || 'Could not save changes.');
     }
@@ -6772,6 +7307,11 @@ function bindEvents() {
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (state.inquiryId) closeInquiryModal();
+      else if (state.lightboxCropping) {
+        state.lightboxCropping = false;
+        state.lightboxCropRect = null;
+        renderLightbox();
+      }
       else if (state.lightboxId) closeLightbox();
       else { closeMobileSidebar(); closeDepositDrawer(); closeSettingsDrawer(); closeAuthModal(); }
     } else if (state.lightboxId && !state.lightboxEditing && !state.inquiryId) {

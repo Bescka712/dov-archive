@@ -4535,6 +4535,7 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
   background: color-mix(in srgb, var(--bg) 92%, transparent);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  max-width: calc(100% - 1.8rem);
   font-family: var(--font-mono);
   font-size: 0.67rem;
   letter-spacing: 0.04em;
@@ -5588,3 +5589,287 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
     min-height: 0;
   }
 }
+
+/* ==========================================================================
+   Interactive Original-Photo Crop Stage & Controls
+   ========================================================================== */
+
+.edit-head-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.edit-studio-crop-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.36rem;
+}
+
+.lightbox-image-area.is-cropping {
+  padding: 2.9rem 1.4rem 1.4rem;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#lightbox-overlay.is-crop-dragging,
+#lightbox-overlay.is-crop-dragging * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+.turntable-hint-pill.is-crop-hint {
+  background: #000000;
+  color: #ffffff;
+  border-color: #000000;
+}
+
+.turntable-hint-pill.is-crop-hint strong {
+  color: var(--accent);
+}
+
+.lightbox-frame-mount.is-cropping {
+  overflow: visible;
+  background: transparent;
+}
+
+.crop-stage-wrap {
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+  max-width: 100%;
+  max-height: inherit;
+}
+
+.crop-stage-wrap img {
+  display: block;
+  max-width: 100%;
+  max-height: 58vh;
+  max-height: 58dvh;
+  width: auto;
+  height: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+
+@media (min-width: 900px) {
+  .crop-stage-wrap img {
+    max-height: 62vh;
+    max-height: 62dvh;
+  }
+}
+
+.crop-stage-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.crop-curtain {
+  position: absolute;
+  background: rgba(0, 0, 0, 0.56);
+  pointer-events: none;
+}
+
+.crop-curtain-top {
+  left: 0;
+  right: 0;
+  top: 0;
+}
+
+.crop-curtain-bottom {
+  left: 0;
+  right: 0;
+  bottom: 0;
+}
+
+.crop-curtain-left {
+  left: 0;
+}
+
+.crop-curtain-right {
+  right: 0;
+}
+
+.crop-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.7),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.42);
+  cursor: move;
+  touch-action: none;
+}
+
+.crop-stage-overlay.is-dragging .crop-box {
+  border-color: var(--accent);
+}
+
+.crop-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.crop-grid-v1,
+.crop-grid-v2 {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.48);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.28);
+}
+
+.crop-grid-v1 {
+  left: 33.3333%;
+}
+
+.crop-grid-v2 {
+  left: 66.6666%;
+}
+
+.crop-grid-h1,
+.crop-grid-h2 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.48);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.28);
+}
+
+.crop-grid-h1 {
+  top: 33.3333%;
+}
+
+.crop-grid-h2 {
+  top: 66.6666%;
+}
+
+.crop-handle {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+  z-index: 6;
+}
+
+.crop-handle::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  background: #ffffff;
+  border: 1.5px solid #000000;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: background-color 0.14s var(--ease), transform 0.14s var(--ease);
+}
+
+.crop-handle:hover::after,
+.crop-handle:focus-visible::after,
+.crop-stage-overlay.is-dragging .crop-handle::after {
+  background: var(--accent);
+}
+
+.crop-handle.is-nw {
+  left: 0;
+  top: 0;
+  cursor: nwse-resize;
+}
+
+.crop-handle.is-ne {
+  left: 100%;
+  top: 0;
+  cursor: nesw-resize;
+}
+
+.crop-handle.is-se {
+  left: 100%;
+  top: 100%;
+  cursor: nwse-resize;
+}
+
+.crop-handle.is-sw {
+  left: 0;
+  top: 100%;
+  cursor: nesw-resize;
+}
+
+.crop-handle.is-n {
+  left: 50%;
+  top: 0;
+  cursor: ns-resize;
+}
+
+.crop-handle.is-s {
+  left: 50%;
+  top: 100%;
+  cursor: ns-resize;
+}
+
+.crop-handle.is-n::after,
+.crop-handle.is-s::after {
+  width: 22px;
+  height: 7px;
+  border-radius: 999px;
+}
+
+.crop-handle.is-e {
+  left: 100%;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+.crop-handle.is-w {
+  left: 0;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+.crop-handle.is-e::after,
+.crop-handle.is-w::after {
+  width: 7px;
+  height: 22px;
+  border-radius: 999px;
+}
+
+.lightbox-stage-bar.is-cropping-bar {
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.crop-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+@media (max-width: 640px) {
+  .lightbox-image-area.is-cropping {
+    padding: 3.1rem 1rem 1.1rem;
+  }
+
+  .crop-handle {
+    width: 38px;
+    height: 38px;
+  }
+}
+

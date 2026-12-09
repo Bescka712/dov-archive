@@ -900,6 +900,10 @@ export async function replaceArtworkPrimaryImage(item, processed, localList) {
   if (processed.backdropMode) studioPatch.backdropMode = processed.backdropMode;
   if (processed.paperFlatness) studioPatch.paperFlatness = processed.paperFlatness;
   if (processed.frame) studioPatch.frame = processed.frame;
+  if ('crop' in processed) {
+    if (processed.crop) studioPatch.crop = processed.crop;
+    else delete studioPatch.crop;
+  }
 
   const nextMeta = {
     ...(item.metadata || {}),
@@ -999,6 +1003,7 @@ export async function restoreArtworkOriginalImage(item, localList) {
   delete nextStudio.backdropMode;
   delete nextStudio.paperFlatness;
   delete nextStudio.frame;
+  delete nextStudio.crop;
   nextStudio.autoPolished = false;
   nextStudio.tilt = 0;
   nextStudio.trim = 0;

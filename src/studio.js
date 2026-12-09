@@ -174,6 +174,40 @@ function clamp(n, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+export function normalizeCropRect(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rx = Number(raw.x);
+  const ry = Number(raw.y);
+  const rw = Number(raw.w);
+  const rh = Number(raw.h);
+  if (![rx, ry, rw, rh].every(Number.isFinite)) return null;
+  const minSize = 0.08;
+  const x = clamp(rx, 0, 1 - minSize);
+  const y = clamp(ry, 0, 1 - minSize);
+  const w = clamp(rw, minSize, 1 - x);
+  const h = clamp(rh, minSize, 1 - y);
+  if (x <= 0.002 && y <= 0.002 && w >= 0.996 && h >= 0.996) return null;
+  return {
+    x: +x.toFixed(4),
+    y: +y.toFixed(4),
+    w: +w.toFixed(4),
+    h: +h.toFixed(4),
+  };
+}
+
+export function cropRectsEqual(a, b) {
+  const na = normalizeCropRect(a);
+  const nb = normalizeCropRect(b);
+  if (!na && !nb) return true;
+  if (!na || !nb) return false;
+  return (
+    Math.abs(na.x - nb.x) < 0.0005 &&
+    Math.abs(na.y - nb.y) < 0.0005 &&
+    Math.abs(na.w - nb.w) < 0.0005 &&
+    Math.abs(na.h - nb.h) < 0.0005
+  );
+}
+
 export function normalizeStudioSettings(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
   const preset = Object.prototype.hasOwnProperty.call(PRESET_DEFAULTS, s.preset) ? s.preset : 'museum';
@@ -187,20 +221,29 @@ export function normalizeStudioSettings(raw) {
   const backdropMode = s.backdropMode === 'ai-cutout' || s.backdropMode === 'museum-mat' ? s.backdropMode : null;
   const paperFlatness = STUDIO_PAPER_FLATNESS.some((f) => f.id === s.paperFlatness) ? s.paperFlatness : 'natural';
   const frame = STUDIO_FRAMES.some((f) => f.id === s.frame) ? s.frame : 'none';
-  return { preset, exposure, contrast, warmth, tilt, trim, autoPolished, backdrop, backdropMode, paperFlatness, frame };
+  const crop = normalizeCropRect(s.crop);
+  return { preset, exposure, contrast, warmth, tilt, trim, autoPolished, backdrop, backdropMode, paperFlatness, frame, crop };
 }
 
 export function hasCustomStudioSettings(raw) {
   if (!raw || typeof raw !== 'object') return false;
   const n = normalizeStudioSettings(raw);
-  return n.preset !== 'museum' || n.exposure !== 0 || n.contrast !== 0 || n.warmth !== 0 || n.tilt !== 0 || n.trim !== 0;
+  return (
+    n.preset !== 'museum' ||
+    n.exposure !== 0 ||
+    n.contrast !== 0 ||
+    n.warmth !== 0 ||
+    n.tilt !== 0 ||
+    n.trim !== 0 ||
+    Boolean(n.crop)
+  );
 }
 
 /**
  * Computes inline CSS style string (`filter` + optional straighten/trim `transform`)
  * for an artwork image element so every view renders consistent museum polish.
  */
-export function getStudioImageStyle(rawStudio) {
+export function getStudioImageStyle(rawStudio, { aspectRatio = null } = {}) {
   const s = normalizeStudioSettings(rawStudio);
   const base = PRESET_DEFAULTS[s.preset] || PRESET_DEFAULTS.museum;
 
@@ -219,11 +262,12 @@ export function getStudioImageStyle(rawStudio) {
 
   const filterCss = filters.length ? filters.join(' ') : 'none';
 
-  // Straighten tilt + tight edge trim crop (auto-scales to avoid corner triangles)
+  // Straighten tilt + tight edge trim crop (auto-scales strictly within the crop/frame aspect ratio)
   let transformCss = '';
   if (s.tilt !== 0 || s.trim > 0) {
     const rad = (Math.abs(s.tilt) * Math.PI) / 180;
-    const tiltScale = 1 + Math.sin(rad) * 1.48;
+    const ar = Number.isFinite(aspectRatio) && aspectRatio > 0 ? Math.max(aspectRatio, 1 / aspectRatio) : 1.5;
+    const tiltScale = s.tilt !== 0 ? Math.cos(rad) + Math.sin(rad) * Math.max(1.48, ar) : 1;
     const trimScale = 1 / (1 - s.trim / 100);
     const totalScale = +(tiltScale * trimScale).toFixed(4);
     transformCss = `scale(${totalScale})${s.tilt !== 0 ? ` rotate(${s.tilt}deg)` : ''}`;
@@ -1288,28 +1332,124 @@ function renderCanvasToBlobs(sourceCanvas, fullMaxEdge = 2000, thumbMaxEdge = 64
 }
 
 /**
- * Prepares a File, Blob, data URL, or public HTTPS URL for /api/studio-backdrop:
- * - Public HTTPS URLs are passed straight through.
- * - Local files/data URLs are resized to <=1600px JPEG Data URI (~250-600 KB) for fast API transfer.
+ * Crops an image strictly to `crop` first (in normalized [0..1] original photo coordinates),
+ * then applies optional 90° rotation, Straighten (`tilt`), and Edge Trim (`trim`) strictly
+ * WITHIN that cropped region so nothing outside the crop ever bleeds into the frame.
  */
-export async function prepareImageForBackdropApi(source, maxEdge = 1600) {
-  if (typeof source === 'string' && /^https:\/\//i.test(source.trim())) {
+function renderCroppedTransformedCanvas(
+  img,
+  { crop = null, rotate90 = 0, tilt = 0, trim = 0, maxEdge = 2000, targetW = null, targetH = null, fillWhite = false } = {}
+) {
+  const nw = img.naturalWidth || img.width;
+  const nh = img.naturalHeight || img.height;
+  if (!nw || !nh) throw new Error('Image has zero dimensions.');
+
+  const c = normalizeCropRect(crop);
+  const sx = c ? Math.round(c.x * nw) : 0;
+  const sy = c ? Math.round(c.y * nh) : 0;
+  const sw = c ? Math.max(1, Math.min(nw - sx, Math.round(c.w * nw))) : nw;
+  const sh = c ? Math.max(1, Math.min(nh - sy, Math.round(c.h * nh))) : nh;
+
+  // Step 1: Isolate the exact cropped rectangle first so rotate/straighten/trim stay 100% within the crop
+  let srcEl = img;
+  let srcW = nw;
+  let srcH = nh;
+  if (c) {
+    const capEdge = Math.max(maxEdge ? Math.round(maxEdge * 1.45) : 2600, 2400);
+    const cScale = Math.min(1, capEdge / Math.max(sw, sh));
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = Math.max(1, Math.round(sw * cScale));
+    cropCanvas.height = Math.max(1, Math.round(sh * cScale));
+    const cctx = cropCanvas.getContext('2d', { willReadFrequently: true });
+    cctx.imageSmoothingEnabled = true;
+    cctx.imageSmoothingQuality = 'high';
+    cctx.drawImage(img, sx, sy, sw, sh, 0, 0, cropCanvas.width, cropCanvas.height);
+    srcEl = cropCanvas;
+    srcW = cropCanvas.width;
+    srcH = cropCanvas.height;
+  }
+
+  // Step 2: Apply 90° rotate, Straighten (tilt), and Edge Trim (trim) strictly inside the cropped bounds
+  const rotSteps = ((Math.round(rotate90 / 90) % 4) + 4) % 4;
+  const swapped = rotSteps % 2 === 1;
+  const baseW = swapped ? srcH : srcW;
+  const baseH = swapped ? srcW : srcH;
+
+  let outW;
+  let outH;
+  if (targetW && targetH) {
+    outW = Math.max(1, Math.round(targetW));
+    outH = Math.max(1, Math.round(targetH));
+  } else {
+    const scale = maxEdge ? Math.min(1, maxEdge / Math.max(baseW, baseH)) : 1;
+    outW = Math.max(1, Math.round(baseW * scale));
+    outH = Math.max(1, Math.round(baseH * scale));
+  }
+
+  const tiltDeg = clamp(Number(tilt) || 0, -12, 12);
+  const trimPct = clamp(Number(trim) || 0, 0, 25);
+  const totalRad = (rotSteps * Math.PI) / 2 + (tiltDeg * Math.PI) / 180;
+  const tiltRadAbs = (Math.abs(tiltDeg) * Math.PI) / 180;
+  const aspectRatio = Math.max(outW / outH, outH / outW);
+  const tiltScale = tiltDeg !== 0 ? Math.cos(tiltRadAbs) + Math.sin(tiltRadAbs) * aspectRatio : 1;
+  const trimScale = trimPct > 0 ? 1 / (1 - trimPct / 100) : 1;
+  const sxScale = (swapped ? outH / srcW : outW / srcW) * tiltScale * trimScale;
+  const syScale = (swapped ? outW / srcH : outH / srcH) * tiltScale * trimScale;
+
+  const out = document.createElement('canvas');
+  out.width = outW;
+  out.height = outH;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  if (fillWhite) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+  }
+  ctx.save();
+  ctx.translate(outW / 2, outH / 2);
+  ctx.rotate(totalRad);
+  ctx.scale(sxScale, syScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(srcEl, -srcW / 2, -srcH / 2, srcW, srcH);
+  ctx.restore();
+  return out;
+}
+
+/**
+ * Generates a fast, crisp data URL preview of the cropped original photo so live
+ * Straighten & Edge Trim sliders operate strictly within the user's crop in real time.
+ */
+export async function renderCroppedImagePreview(source, crop, maxEdge = 1400) {
+  const img = await loadImageElement(source);
+  const canvas = renderCroppedTransformedCanvas(img, { crop, maxEdge, fillWhite: true });
+  return {
+    dataUrl: canvas.toDataURL('image/jpeg', 0.9),
+    width: canvas.width,
+    height: canvas.height,
+    naturalWidth: img.naturalWidth,
+    naturalHeight: img.naturalHeight,
+  };
+}
+
+/**
+ * Prepares a File, Blob, data URL, or public HTTPS URL for /api/studio-backdrop:
+ * - Public HTTPS URLs with no crop/tilt/trim are passed straight through.
+ * - Cropped/straightened/trimmed or local images are rendered to <=1600px JPEG Data URI.
+ */
+export async function prepareImageForBackdropApi(source, maxEdge = 1600, { crop = null, tilt = 0, trim = 0 } = {}) {
+  const cleanCrop = normalizeCropRect(crop);
+  const hasGeom = Boolean(cleanCrop) || Math.abs(Number(tilt) || 0) > 0.01 || (Number(trim) || 0) > 0;
+  if (!hasGeom && typeof source === 'string' && /^https:\/\//i.test(source.trim())) {
     return source.trim();
   }
   const img = await loadImageElement(source);
-  const nw = img.naturalWidth;
-  const nh = img.naturalHeight;
-  if (!nw || !nh) throw new Error('Image has zero dimensions.');
-  const scale = Math.min(1, maxEdge / Math.max(nw, nh));
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.round(nw * scale));
-  c.height = Math.max(1, Math.round(nh * scale));
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, c.width, c.height);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, 0, 0, c.width, c.height);
+  const c = renderCroppedTransformedCanvas(img, {
+    crop: cleanCrop,
+    tilt,
+    trim,
+    maxEdge,
+    fillWhite: true,
+  });
   return c.toDataURL('image/jpeg', 0.9);
 }
 
@@ -2362,6 +2502,8 @@ export async function compositeArtworkOnBackdrop(
   {
     mode = 'ai-cutout',
     originalSource = null,
+    crop = null,
+    sourceAlreadyCropped = false,
     backdrop = 'gallery',
     paperFlatness = 'natural',
     frame = 'none',
@@ -2379,17 +2521,21 @@ export async function compositeArtworkOnBackdrop(
   const nh = img.naturalHeight;
   if (!nw || !nh) throw new Error('Image has zero dimensions.');
 
-  const rotSteps = ((Math.round(rotate90 / 90) % 4) + 4) % 4;
-  const swapped = rotSteps % 2 === 1;
-  const baseW = swapped ? nh : nw;
-  const baseH = swapped ? nw : nh;
-  const fgScale = Math.min(1, fullMaxEdge / Math.max(baseW, baseH));
-  const workW = Math.max(1, Math.round(baseW * fgScale));
-  const workH = Math.max(1, Math.round(baseH * fgScale));
-
+  const cleanCrop = normalizeCropRect(crop);
   const tiltDeg = clamp(Number(tilt) || 0, -12, 12);
-  const trimPct = mode === 'museum-mat' ? clamp(Number(trim) || 0, 0, 25) : 0;
-  const work = renderAlignedLayer(img, workW, workH, rotSteps, mode === 'museum-mat' ? tiltDeg : 0, trimPct);
+  const trimPct = clamp(Number(trim) || 0, 0, 25);
+
+  const work = sourceAlreadyCropped
+    ? renderCroppedTransformedCanvas(img, { crop: null, rotate90, tilt: 0, trim: 0, maxEdge: fullMaxEdge })
+    : renderCroppedTransformedCanvas(img, {
+        crop: cleanCrop,
+        rotate90,
+        tilt: tiltDeg,
+        trim: trimPct,
+        maxEdge: fullMaxEdge,
+      });
+  const workW = work.width;
+  const workH = work.height;
   const wctx = work.getContext('2d', { willReadFrequently: true });
 
   const cfg = getStudioBackdropConfig(backdrop);
@@ -2404,13 +2550,20 @@ export async function compositeArtworkOnBackdrop(
   let fgCanvas = work;
 
   if (mode === 'ai-cutout') {
-    // Compare BiRefNet cutout against untouched original photo to prevent jagged paper clipping
+    // Compare BiRefNet cutout against untouched original photo (cropped & straightened identically) to prevent paper clipping
     let origWork = null;
     if (originalSource) {
       try {
         const origImg = await loadImageElement(originalSource);
         if (origImg.naturalWidth && origImg.naturalHeight) {
-          origWork = renderAlignedLayer(origImg, workW, workH, rotSteps, 0, 0);
+          origWork = renderCroppedTransformedCanvas(origImg, {
+            crop: cleanCrop,
+            rotate90,
+            tilt: tiltDeg,
+            trim: trimPct,
+            targetW: workW,
+            targetH: workH,
+          });
         }
       } catch {
         origWork = null;
@@ -2727,6 +2880,7 @@ export async function compositeArtworkOnBackdrop(
     requestedMode: mode,
     paperFlatness: flatnessId,
     frame: frameId,
+    crop: cleanCrop,
     paperProtected,
     protectionNote,
     lightingFlattened,
@@ -2734,55 +2888,27 @@ export async function compositeArtworkOnBackdrop(
 }
 
 /**
- * Runs pixel-level Studio Polish (auto white-balance + gallery levels + 90° rotate
- * + fine straighten tilt + edge trim crop) on a File, Blob, or CORS image URL.
+ * Runs pixel-level Studio Polish (crop on original photo -> 90° rotate -> straighten tilt
+ * & edge trim strictly within the crop -> optional auto white-balance & gallery levels).
  */
 export async function runStudioPolishOnImage(
   source,
-  { autoBalance = true, rotate90 = 0, tilt = 0, trim = 0, fullMaxEdge = 2000, thumbMaxEdge = 640 } = {}
+  { crop = null, autoBalance = true, rotate90 = 0, tilt = 0, trim = 0, fullMaxEdge = 2000, thumbMaxEdge = 640 } = {}
 ) {
   const img = await loadImageElement(source);
-  const nw = img.naturalWidth;
-  const nh = img.naturalHeight;
-  if (!nw || !nh) throw new Error('Image has zero dimensions.');
-
-  const rotSteps = ((Math.round(rotate90 / 90) % 4) + 4) % 4;
-  const swapped = rotSteps % 2 === 1;
-  const baseW = swapped ? nh : nw;
-  const baseH = swapped ? nw : nh;
-
-  const scale = Math.min(1, fullMaxEdge / Math.max(baseW, baseH));
-  const outW = Math.max(1, Math.round(baseW * scale));
-  const outH = Math.max(1, Math.round(baseH * scale));
-
-  const c = document.createElement('canvas');
-  c.width = outW;
-  c.height = outH;
-  const ctx = c.getContext('2d', { willReadFrequently: true });
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, outW, outH);
-
-  // Compute combined rotation + auto-fill scale for tilt & trim
-  const tiltDeg = clamp(Number(tilt) || 0, -12, 12);
-  const trimPct = clamp(Number(trim) || 0, 0, 25);
-  const totalRad = (rotSteps * Math.PI) / 2 + (tiltDeg * Math.PI) / 180;
-  const tiltRadAbs = (Math.abs(tiltDeg) * Math.PI) / 180;
-  const aspectRatio = Math.max(outW / outH, outH / outW);
-  const tiltScale = tiltDeg !== 0 ? Math.cos(tiltRadAbs) + Math.sin(tiltRadAbs) * aspectRatio : 1;
-  const trimScale = trimPct > 0 ? 1 / (1 - trimPct / 100) : 1;
-  const drawScale = scale * tiltScale * trimScale;
-
-  ctx.save();
-  ctx.translate(outW / 2, outH / 2);
-  ctx.rotate(totalRad);
-  ctx.scale(drawScale, drawScale);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, -nw / 2, -nh / 2, nw, nh);
-  ctx.restore();
+  const cleanCrop = normalizeCropRect(crop);
+  const c = renderCroppedTransformedCanvas(img, {
+    crop: cleanCrop,
+    rotate90,
+    tilt,
+    trim,
+    maxEdge: fullMaxEdge,
+    fillWhite: true,
+  });
 
   if (autoBalance) {
-    applyAutoStudioLevels(ctx, outW, outH);
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    applyAutoStudioLevels(ctx, c.width, c.height, { preservePaperTexture: true });
   }
 
   const [fullRes, thumbRes] = await renderCanvasToBlobs(c, fullMaxEdge, thumbMaxEdge);
@@ -2794,5 +2920,6 @@ export async function runStudioPolishOnImage(
     width: fullRes.width,
     height: fullRes.height,
     canvas: c,
+    crop: cleanCrop,
   };
 }
