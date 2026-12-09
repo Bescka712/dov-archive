@@ -1342,93 +1342,213 @@ function renderTaxonomyView() {
     },
   };
 
-  const ageCounts = new Map();
-  const subjCounts = new Map();
+  const ageItems = new Map();
+  const subjItems = new Map();
   for (const it of indexed) {
-    ageCounts.set(it.ageClass.code, (ageCounts.get(it.ageClass.code) || 0) + 1);
-    subjCounts.set(it.call.subjectId, (subjCounts.get(it.call.subjectId) || 0) + 1);
+    if (!ageItems.has(it.ageClass.code)) ageItems.set(it.ageClass.code, []);
+    ageItems.get(it.ageClass.code).push(it);
+    if (!subjItems.has(it.call.subjectId)) subjItems.set(it.call.subjectId, []);
+    subjItems.get(it.call.subjectId).push(it);
   }
+
+  const pickSample = (list, usedIds) => {
+    if (!list || !list.length) return null;
+    const withImg = list.filter((it) => it.thumbSrc || it.imageSrc);
+    if (!withImg.length) return null;
+    const chosen =
+      withImg.find((it) => it.featured && !usedIds.has(it.id)) ||
+      withImg.find((it) => !usedIds.has(it.id)) ||
+      withImg.find((it) => it.featured) ||
+      withImg[0];
+    if (chosen) usedIds.add(chosen.id);
+    return chosen;
+  };
+
+  const usedSubjSamples = new Set();
+  const sortedSubjects = getSortedSubjects();
+  const activeSubjects = [];
+  const unusedSubjects = [];
+  for (const s of sortedSubjects) {
+    const list = subjItems.get(s.id) || [];
+    if (list.length > 0) {
+      activeSubjects.push({ ...s, count: list.length, sample: pickSample(list, usedSubjSamples) });
+    } else {
+      unusedSubjects.push(s);
+    }
+  }
+
+  const usedAgeSamples = new Set();
+  const activeAges = [];
+  const unusedAges = [];
+  for (const cls of state.taxonomy.ageClasses) {
+    const list = ageItems.get(cls.code) || [];
+    if (list.length > 0) {
+      activeAges.push({ ...cls, count: list.length, sample: pickSample(list, usedAgeSamples) });
+    } else {
+      unusedAges.push(cls);
+    }
+  }
+
+  const renderThumb = (sample, fallbackCode) =>
+    sample
+      ? `<span class="taxonomy-cat-thumb protected-media">
+           <img src="${esc(sample.thumbSrc || sample.imageSrc)}" alt="" draggable="false" decoding="async" loading="lazy" />
+           <span class="img-protect-shield" aria-hidden="true"></span>
+         </span>`
+      : `<span class="taxonomy-cat-thumb is-fallback mono">${esc(fallbackCode)}</span>`;
 
   return `
     <section class="taxonomy-section">
-      <div class="taxonomy-anatomy-card">
-        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.35rem;">
-          <p class="masthead-kicker" style="margin:0;">${esc(state.taxonomy.systemName.toUpperCase())} · SPECIMEN: ${esc(specimen.title.toUpperCase())}</p>
-          ${isCurator ? `<button id="open-taxonomy-editor-btn" class="btn btn-sm" type="button">Customize classes ✎</button>` : ''}
+      <div class="taxonomy-key-bar" aria-label="Archival call number key">
+        <div class="taxonomy-key-top">
+          <div class="taxonomy-key-main">
+            <span class="taxonomy-key-badge">Call Key</span>
+            <div class="taxonomy-key-code" aria-label="Example call number ${esc(specimen.call.full)}">
+              <span class="tax-code-prefix">${esc(specimen.call.codePrefix)}</span>
+              <span class="tax-code-chip is-age" title="Age volume (${esc(specimen.call.ageDigit)}00)">${esc(specimen.call.ageDigit)}</span>
+              <span class="tax-code-chip is-subj" title="Subject class (x${esc(specimen.call.subjectCode)})">${esc(specimen.call.subjectCode)}</span>
+              <span class="tax-code-sep">.</span>
+              <span class="tax-code-chip is-date" title="Year &amp; month (YYMM)">${esc(specimen.call.cutter)}</span>
+              <span class="tax-code-sep">-</span>
+              <span class="tax-code-chip is-seq" title="Accession sequence">${esc(specimen.call.seq)}</span>
+            </div>
+            <span class="taxonomy-key-specimen">Specimen · ${esc(specimen.title)}</span>
+          </div>
+          <div class="taxonomy-key-actions">
+            <span class="taxonomy-key-summary">${indexed.length} works · ${activeSubjects.length} themes · ${activeAges.length} ages</span>
+            ${isCurator ? `<button id="open-taxonomy-editor-btn" class="btn btn-sm" type="button">Customize ✎</button>` : ''}
+          </div>
         </div>
 
-        <div class="taxonomy-anatomy-code" aria-label="Example call number ${esc(specimen.call.full)}">
-          <span style="color:var(--ink-muted);font-size:0.6em;margin-right:0.35rem;">${esc(specimen.call.codePrefix)}</span>
-          <span class="taxonomy-part is-age" title="Age volume">${esc(specimen.call.ageDigit)}</span>
-          <span class="taxonomy-part is-subj" title="Subject / theme class">${esc(specimen.call.subjectCode)}</span>
-          <span style="color:var(--ink-muted)">.</span>
-          <span class="taxonomy-part is-date" title="Year and month">${esc(specimen.call.cutter)}</span>
-          <span style="color:var(--ink-muted)">-</span>
-          <span class="taxonomy-part is-seq" title="Accession sequence">${esc(specimen.call.seq)}</span>
-        </div>
-
-        <div class="taxonomy-legend-grid">
-          <div class="taxonomy-legend-item">
-            <h3 style="color:var(--accent);">1. Hundreds (${esc(specimen.call.ageDigit)}00)</h3>
-            <p>${esc(state.profile.childName)}’s completed age in years on the date made — here <strong>${esc(specimen.age.label)}</strong> (${esc(specimen.call.ageClassTitle)}).</p>
-          </div>
-          <div class="taxonomy-legend-item">
-            <h3>2. Tens (x${esc(specimen.call.subjectCode)})</h3>
-            <p>Subject &amp; theme division — here <strong>${esc(specimen.call.subjectLabel)}</strong>.</p>
-          </div>
-          <div class="taxonomy-legend-item">
-            <h3 style="color:var(--ok);">3. Cutter (.${esc(specimen.call.cutter)})</h3>
-            <p>Chronological year and month (<span class="mono">YYMM</span>) read automatically from photo EXIF metadata or filename timestamps.</p>
-          </div>
-          <div class="taxonomy-legend-item">
-            <h3>4. Suffix (-${esc(specimen.call.seq)})</h3>
-            <p>Sequential accession slot within the same age, subject class, and month.</p>
-          </div>
+        <div class="taxonomy-key-legend">
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-age" aria-hidden="true"></span>
+            <span class="mono"><strong>${esc(specimen.call.ageDigit)}00</strong></span>
+            <span>Age (${esc(specimen.age.label)})</span>
+          </span>
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-subj" aria-hidden="true"></span>
+            <span class="mono"><strong>x${esc(specimen.call.subjectCode)}</strong></span>
+            <span>Subject (${esc(specimen.call.subjectLabel)})</span>
+          </span>
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-date" aria-hidden="true"></span>
+            <span class="mono"><strong>.${esc(specimen.call.cutter)}</strong></span>
+            <span>Date (YYMM)</span>
+          </span>
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-seq" aria-hidden="true"></span>
+            <span class="mono"><strong>-${esc(specimen.call.seq)}</strong></span>
+            <span>Sequence #</span>
+          </span>
         </div>
       </div>
 
       <div class="taxonomy-tables-grid">
-        <div>
-          <h2 class="key-heading">Age Volumes (000–900)</h2>
-          <div style="border-top:1px solid var(--rule-strong);">
-            ${state.taxonomy.ageClasses
-              .map((cls) => {
-                const cnt = ageCounts.get(cls.code) || 0;
-                return `
-                <button class="key-row" type="button" data-jump-age="${cls.code}" ${cnt === 0 ? 'disabled' : ''}>
-                  <span class="key-row-left">
-                    <span class="key-row-code">${cls.label}</span>
-                    <span><strong>${esc(cls.title)}</strong> <span style="color:var(--ink-muted);font-size:0.84rem;">· ${esc(cls.range)}</span></span>
+        <div class="taxonomy-col">
+          <div class="taxonomy-col-head">
+            <div class="taxonomy-col-pill">
+              <h2 class="taxonomy-col-title">Subject &amp; Theme Classes</h2>
+              <span class="taxonomy-col-badge is-emerald">${activeSubjects.length} active</span>
+            </div>
+            ${isCurator ? `<button type="button" class="btn btn-sm taxonomy-col-edit" data-open-tax-tab>Edit ✎</button>` : ''}
+          </div>
+
+          <div class="taxonomy-cat-list">
+            ${activeSubjects
+              .map(
+                (s) => `
+              <button class="taxonomy-cat-card" type="button" data-jump-subject="${esc(s.id)}">
+                ${renderThumb(s.sample, `x${s.code}`)}
+                <span class="taxonomy-cat-info">
+                  <span class="taxonomy-cat-eyebrow">
+                    <span class="taxonomy-cat-code">x${esc(s.code)}</span>
                   </span>
-                  <span class="key-row-count">${cnt} ${cnt === 1 ? 'work' : 'works'}</span>
-                </button>
-              `;
-              })
+                  <span class="taxonomy-cat-name">${esc(s.label)}</span>
+                </span>
+                <span class="taxonomy-cat-right">
+                  <span class="taxonomy-cat-count">${s.count} ${s.count === 1 ? 'work' : 'works'}</span>
+                  <span class="taxonomy-cat-arrow" aria-hidden="true">↗</span>
+                </span>
+              </button>
+            `
+              )
               .join('')}
           </div>
+
+          ${
+            unusedSubjects.length
+              ? `
+            <div class="taxonomy-unused">
+              <span class="taxonomy-unused-label">Unused classes</span>
+              <div class="taxonomy-unused-pills">
+                ${unusedSubjects
+                  .map(
+                    (s) => `
+                  <span class="taxonomy-unused-pill">
+                    <span class="mono">x${esc(s.code)}</span> ${esc(s.label)}
+                  </span>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
         </div>
 
-        <div>
-          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:0.75rem;margin-bottom:1rem;">
-            <h2 class="key-heading" style="margin:0;">Subject &amp; Theme Classes (00–99)</h2>
-            ${isCurator ? `<button type="button" class="editorial-link" style="font-size:0.76rem;" data-open-tax-tab>Edit list</button>` : ''}
+        <div class="taxonomy-col">
+          <div class="taxonomy-col-head">
+            <div class="taxonomy-col-pill">
+              <h2 class="taxonomy-col-title">Age Volumes</h2>
+              <span class="taxonomy-col-badge is-cyan">${activeAges.length} active</span>
+            </div>
           </div>
-          <div style="border-top:1px solid var(--rule-strong);">
-            ${getSortedSubjects()
-              .map((s) => {
-                const cnt = subjCounts.get(s.id) || 0;
-                return `
-                <button class="key-row" type="button" data-jump-subject="${esc(s.id)}" ${cnt === 0 ? 'disabled' : ''}>
-                  <span class="key-row-left">
-                    <span class="key-row-code">x${esc(s.code)}</span>
-                    <span>${esc(s.label)}</span>
+
+          <div class="taxonomy-cat-list">
+            ${activeAges
+              .map(
+                (cls) => `
+              <button class="taxonomy-cat-card" type="button" data-jump-age="${cls.code}">
+                ${renderThumb(cls.sample, cls.label)}
+                <span class="taxonomy-cat-info">
+                  <span class="taxonomy-cat-eyebrow">
+                    <span class="taxonomy-cat-code">${esc(cls.label)}</span>
+                    <span class="taxonomy-cat-sub">${esc(cls.range)}</span>
                   </span>
-                  <span class="key-row-count">${cnt} ${cnt === 1 ? 'work' : 'works'}</span>
-                </button>
-              `;
-              })
+                  <span class="taxonomy-cat-name">${esc(cls.title)}</span>
+                </span>
+                <span class="taxonomy-cat-right">
+                  <span class="taxonomy-cat-count">${cls.count} ${cls.count === 1 ? 'work' : 'works'}</span>
+                  <span class="taxonomy-cat-arrow" aria-hidden="true">↗</span>
+                </span>
+              </button>
+            `
+              )
               .join('')}
           </div>
+
+          ${
+            unusedAges.length
+              ? `
+            <div class="taxonomy-unused">
+              <span class="taxonomy-unused-label">Other age volumes (000–900)</span>
+              <div class="taxonomy-unused-pills">
+                ${unusedAges
+                  .map(
+                    (cls) => `
+                  <span class="taxonomy-unused-pill" title="${esc(cls.title)}">
+                    <span class="mono">${esc(cls.label)}</span> ${esc(cls.range)} · ${esc(cls.title)}
+                  </span>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
         </div>
       </div>
     </section>
