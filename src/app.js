@@ -5,6 +5,7 @@ import {
   MEDIUM_OPTIONS,
   assignCallNumbers,
   extractDriveFolderId,
+  extractPigmentPalette,
   formatFileSize,
   formatLongDate,
   formatShortDate,
@@ -20,20 +21,143 @@ import {
   createArtworkRecord,
   deleteArtworkRecord,
   fetchDriveFileBytes,
+  getArtworkFrames,
+  getArtworkModel3D,
+  getArtworkOriginalImageUrl,
   getAuthSession,
+  hasSavedOriginalPhoto,
   isCloudConfigured,
   listGoogleDriveFolder,
   loadArchive,
   onAuthChange,
+  persistGenerated3DModel,
+  poll3DModelGeneration,
   reassignSubjectInStore,
+  removeArtworkAngleFiles,
+  replaceArtworkPrimaryImage,
+  requestStudioCutoutBlob,
   resolveAuthFromSession,
+  restoreArtworkOriginalImage,
   saveLocalArtworksList,
   saveSettingsAndTaxonomy,
   sendMagicLink,
   signInWithPassword,
   signOutCurator,
+  start3DModelGeneration,
   updateArtworkRecord,
+  uploadArtworkAngle,
+  uploadArtworkModel3D,
 } from './storage.js';
+import {
+  STUDIO_BACKDROPS,
+  STUDIO_BACKDROP_MODES,
+  STUDIO_CUTOUT_SENSITIVITY,
+  STUDIO_FRAMES,
+  STUDIO_PAPER_FLATNESS,
+  STUDIO_PRESETS,
+  compositeArtworkOnBackdrop,
+  cropRectsEqual,
+  getCutoutSensitivityConfig,
+  getPaperFlatnessConfig,
+  getStudioBackdropConfig,
+  getStudioFrameConfig,
+  getStudioImageStyle,
+  hasCustomStudioSettings,
+  normalizeCropRect,
+  normalizeStudioSettings,
+  prepareImageForBackdropApi,
+  renderCroppedImagePreview,
+  runStudioPolishOnImage,
+} from './studio.js';
+
+const BACKDROP_PREFS_STORAGE_KEY = 'dov_studio_backdrop_prefs_v1';
+
+function loadBackdropPrefs() {
+  const fallback = {
+    autoApply: true,
+    backdrop: 'gallery',
+    mode: 'ai-cutout',
+    paperFlatness: 'natural',
+    cutoutSensitivity: 'high',
+    frame: 'none',
+  };
+  try {
+    const raw = JSON.parse(localStorage.getItem(BACKDROP_PREFS_STORAGE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return fallback;
+    return {
+      autoApply: typeof raw.autoApply === 'boolean' ? raw.autoApply : true,
+      backdrop: STUDIO_BACKDROPS.some((b) => b.id === raw.backdrop) ? raw.backdrop : 'gallery',
+      mode: raw.mode === 'museum-mat' ? 'museum-mat' : 'ai-cutout',
+      paperFlatness: STUDIO_PAPER_FLATNESS.some((f) => f.id === raw.paperFlatness) ? raw.paperFlatness : 'natural',
+      cutoutSensitivity: STUDIO_CUTOUT_SENSITIVITY.some((s) => s.id === raw.cutoutSensitivity)
+        ? raw.cutoutSensitivity
+        : 'high',
+      frame: STUDIO_FRAMES.some((f) => f.id === raw.frame) ? raw.frame : 'none',
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveBackdropPrefs(prefs) {
+  try {
+    localStorage.setItem(BACKDROP_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+const GEN3D_QUALITY_PRESETS = [
+  {
+    id: 'rodin-pro',
+    label: 'Rodin 2.5 Pro',
+    badge: 'Recommended',
+    spec: '150K · Multi-View PBR · ~$0.40',
+    maxAngles: 5,
+    hint: 'Hyper3D Rodin 2.5 High uses up to 5 angles for crisp 150K-triangle geometry + glossy PBR ceramic reflections (~1–2 min).',
+  },
+  {
+    id: 'rodin-ultra',
+    label: 'Rodin 2.5 Ultra',
+    badge: 'Max Mesh',
+    spec: '500K + Micro-Detail · ~$0.80',
+    maxAngles: 5,
+    hint: 'Hyper3D Rodin 2.5 Extreme-High with micro-detail captures 500K triangles, clay textures, holes & fine edges (~2–3 min).',
+  },
+  {
+    id: 'meshy-ultra',
+    label: 'Meshy 7.5 Multi',
+    badge: '4K PBR',
+    spec: '250K · 4K PBR · ~$1.40',
+    maxAngles: 4,
+    hint: 'Meshy 7.5 Ultra uses up to 4 angles with 4K PBR textures and zero AI restyling to preserve exact sculpture colors (~2 min).',
+  },
+  {
+    id: 'trellis-2',
+    label: 'Trellis 2 HD',
+    badge: 'Hero Photo',
+    spec: '300K · 1536p · ~$0.35',
+    maxAngles: 1,
+    hint: 'Microsoft Trellis 2 reconstructs 300K faces + 4K PBR at 1536p resolution from your primary cover photo (~1 min).',
+  },
+];
+
+function getGen3dPreset(id) {
+  return GEN3D_QUALITY_PRESETS.find((p) => p.id === id) || GEN3D_QUALITY_PRESETS[0];
+}
+
+function formatModel3DEngineLabel(model3d) {
+  if (!model3d) return 'INTERACTIVE 3D MESH';
+  if (model3d.qualityLabel) return model3d.qualityLabel;
+  const src = String(model3d.source || '').toLowerCase();
+  if (src.includes('rodin/v2.5')) return 'RODIN 2.5 PBR';
+  if (src.includes('rodin')) return 'RODIN PBR';
+  if (src.includes('meshy/v7.5')) return 'MESHY 7.5 · 4K PBR';
+  if (src.includes('trellis-2')) return 'TRELLIS 2 HD';
+  if (src.includes('trellis')) return 'TRELLIS V1';
+  if (src === 'upload') return '3D SCAN (.GLB)';
+  return 'INTERACTIVE 3D MESH';
+}
 
 // ============================================================================
 // Application State
@@ -50,9 +174,9 @@ const state = {
   profile: { ...DEFAULT_PROFILE },
   taxonomy: normalizeTaxonomy(DEFAULT_TAXONOMY),
   artworks: [],
-  view: 'exhibition', // 'exhibition' | 'index' | 'shelves' | 'taxonomy'
+  view: 'exhibition', // 'exhibition' | 'index' | 'years' | 'taxonomy'
   exhibitionLayout: 'canvas', // 'canvas' (default Cosmos wall) | 'timeline' (year timeline) | 'editorial' (expanded details)
-  shelvesGroupBy: 'age', // 'age' | 'subject' | 'year'
+  yearsOrder: 'asc', // 'asc' (youngest first) | 'desc' (latest first)
   filterAge: 'all',
   filterSubject: 'all',
   sortBy: 'date-desc',
@@ -60,6 +184,7 @@ const state = {
   search: '',
   settingsTab: 'profile',
   depositTab: 'files', // 'files' | 'drive'
+  backdropPrefs: loadBackdropPrefs(),
   intakeQueue: [],
   publishing: false,
   driveLoading: false,
@@ -74,9 +199,47 @@ const state = {
   driveThumbLoading: new Set(),
   lightboxId: null,
   lightboxEditing: false,
+  lightboxStageMode: '3d', // '3d' | 'photos'
+  lightboxModelAutoRotate: true,
+  lightboxAngleIdx: 0,
+  lightboxAutoSpin: false,
+  lightboxStudioDraft: null,
+  lightboxCropping: false,
+  lightboxCropRect: null, // active draggable { x, y, w, h } while cropping
+  lightboxCropPreview: null, // { itemId, cropKey, dataUrl, width, height, naturalWidth, naturalHeight }
+  lightboxCropDirty: false,
+  lightboxAnglesBusy: false,
+  lightboxBakeBusy: false,
+  lightboxBackdropChoice: loadBackdropPrefs().backdrop,
+  lightboxPaperFlatness: loadBackdropPrefs().paperFlatness,
+  lightboxCutoutSensitivity: loadBackdropPrefs().cutoutSensitivity,
+  lightboxFrameChoice: loadBackdropPrefs().frame,
+  lightboxBackdropBusy: false,
+  lightboxBackdropStatus: '',
+  lightboxBackdropDraft: null, // { mode, backdrop, processed }
+  lightboxCutoutCache: null, // { itemId, geomKey, blob, guideBoosted }
+  lightboxGen3dQuality: 'rodin-pro',
+  lightboxGen3dBusy: false,
+  lightboxGen3dProgress: '',
+  lightboxGen3dError: null,
+  lightboxGen3dErrorCode: null,
+  lightboxGlbBusy: false,
   confirmDeleteId: null,
   inquiryId: null,
 };
+
+let turntableSpinTimer = null;
+let modelViewerLoadPromise = null;
+
+function ensureModelViewerLoaded() {
+  if (!modelViewerLoadPromise) {
+    modelViewerLoadPromise = import('@google/model-viewer').catch((err) => {
+      modelViewerLoadPromise = null;
+      throw err;
+    });
+  }
+  return modelViewerLoadPromise;
+}
 
 // ============================================================================
 // Helpers & Derived Selectors
@@ -97,6 +260,69 @@ function esc(str) {
 
 function uid(prefix = 'q') {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function studioImgAttrs(item, studioOverride = null, opts = null) {
+  const st = getStudioImageStyle(studioOverride || item?.metadata?.studio, opts || undefined);
+  const cls = `studio-plate-img${st.hasTransform ? ' has-studio-transform' : ''}`;
+  const styleAttr = st.cssText ? ` style="${esc(st.cssText)}"` : '';
+  return `class="${cls}"${styleAttr}`;
+}
+
+function render360Badge(item, extraClass = '') {
+  const model3d = getArtworkModel3D(item);
+  if (model3d) {
+    return `<span class="badge-360 is-true-3d${extraClass ? ` ${extraClass}` : ''}" title="Interactive 3D model — drag to orbit or click to expand"><span class="badge-360-icon" aria-hidden="true">◇</span>3D</span>`;
+  }
+  const frames = getArtworkFrames(item);
+  if (frames.length <= 1) return '';
+  return `<span class="badge-360${extraClass ? ` ${extraClass}` : ''}" title="${frames.length} interactive 360° angles — click to rotate"><span class="badge-360-icon" aria-hidden="true">↻</span>360°</span>`;
+}
+
+function getInline3DAspectRatio(item, context = 'cosmos') {
+  if (context === 'shelf') return '4 / 3';
+  const w = Number(item?.metadata?.width);
+  const h = Number(item?.metadata?.height);
+  if (w > 0 && h > 0) {
+    const raw = w / h;
+    const clamped = Math.min(1.32, Math.max(0.76, raw));
+    return `${clamped.toFixed(3)}`;
+  }
+  return context === 'editorial' ? '4 / 3' : '0.85';
+}
+
+function renderInline3DModelViewer(item, { context = 'cosmos', eager = false } = {}) {
+  const model3d = getArtworkModel3D(item);
+  if (!model3d) return '';
+  const poster = context === 'editorial' ? item.imageSrc : item.thumbSrc || item.imageSrc;
+  const ratio = getInline3DAspectRatio(item, context);
+  const ratioStyle = context === 'shelf' ? '' : ` style="aspect-ratio:${ratio};"`;
+  return `
+    <div class="card-3d-stage is-ctx-${esc(context)}"${ratioStyle}>
+      <model-viewer
+        class="card-model-viewer"
+        src="${esc(model3d.url)}"
+        poster="${esc(poster)}"
+        alt="${esc(item.title)} — Interactive 3D artwork"
+        loading="${eager ? 'eager' : 'lazy'}"
+        reveal="auto"
+        camera-controls
+        disable-zoom
+        touch-action="pan-y"
+        camera-orbit="0deg 72deg auto"
+        field-of-view="28deg"
+        auto-rotate
+        auto-rotate-delay="0"
+        rotation-per-second="18deg"
+        shadow-intensity="1.15"
+        shadow-softness="0.82"
+        environment-image="neutral"
+        exposure="1.08"
+        tone-mapping="neutral"
+        interaction-prompt="none"
+      ></model-viewer>
+    </div>
+  `;
 }
 
 function hashSeed(str) {
@@ -344,11 +570,17 @@ function renderChrome() {
   const archiveName = `The ${name} Archive`;
   document.title = `${archiveName} - The complete collection of the young artist`;
   document.getElementById('header-child-name').textContent = name.toUpperCase();
+  const topbarNameEl = document.getElementById('topbar-child-name');
+  if (topbarNameEl) topbarNameEl.textContent = name.toUpperCase();
 
   // Public Visitor Mode vs. Curator Mode controls
   document.getElementById('open-deposit-btn').hidden = !isCurator;
   document.getElementById('open-settings-btn').hidden = !isCurator;
   document.getElementById('sign-out-btn').hidden = !isCurator;
+  const topbarDep = document.getElementById('topbar-deposit-btn');
+  if (topbarDep) topbarDep.hidden = !isCurator;
+  const sidebarCuratorBtn = document.getElementById('sidebar-curator-btn');
+  if (sidebarCuratorBtn) sidebarCuratorBtn.hidden = isCurator;
   document.getElementById('masthead-curator-cta').hidden = !isCurator;
   document.getElementById('masthead-visitor-cta').hidden = isCurator;
   document.getElementById('run-exif-sample-btn').hidden = isCloudConfigured;
@@ -379,29 +611,38 @@ function renderChrome() {
     : 'OPEN';
   const volumes = new Set(indexed.map((x) => x.ageClass.code)).size;
   const volWord = volumes === 1 ? 'VOLUME' : 'VOLUMES';
+  const workWord = indexed.length === 1 ? 'WORK' : 'WORKS';
   const soldCount = indexed.filter((x) => x.acquisition?.sold).length;
   const availCount = Math.max(0, indexed.length - soldCount);
-  const indexNum = `#${String(indexed.length).padStart(3, '0')}`;
 
   document.getElementById('masthead-kicker').textContent =
-    `ARCHIVE · ${span} · ${volumes} AGE ${volWord}`;
+    `EXHIBITION · ${span} · ${volumes} AGE ${volWord}`;
   document.getElementById('masthead-title').innerHTML =
-    `<span class="masthead-index-num">${esc(indexNum)}</span><span class="masthead-arrow" aria-hidden="true">→</span><span class="masthead-brand-text">The ${esc(name)} Archive</span>`;
+    `<span class="masthead-brand-text">THE ${esc(name.toUpperCase())} <em class="masthead-archive-italic">ARCHIVE</em></span><span class="masthead-count-pill">${indexed.length} ${workWord}</span>`;
   document.getElementById('masthead-subtitle').textContent = state.profile.subtitle;
 
   const statsEl = document.getElementById('masthead-stats');
   if (statsEl) {
     statsEl.innerHTML = `
-      <span class="masthead-credit-label">Index</span>
-      <span class="masthead-credit-val">${indexed.length} ${indexed.length === 1 ? 'Work' : 'Works'} · ${span}</span>
-      <span class="masthead-credit-val"><span class="sold-dot" aria-hidden="true"></span>${soldCount} Acquired · ${availCount} Available</span>
+      <span class="festival-status-pill is-open">${availCount} AVAILABLE</span>
+      <span class="festival-status-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>${soldCount} SOLD</span>
     `;
+  }
+  const sidebarStatusCounts = document.getElementById('sidebar-status-counts');
+  if (sidebarStatusCounts) {
+    sidebarStatusCounts.textContent = `${availCount} AVAILABLE · ${soldCount} SOLD`;
   }
   document.getElementById('footer-taxonomy-rule').textContent =
     `${state.taxonomy.codePrefix} · [Age·Subject].[YYMM]-[Seq]`;
 
   document.querySelectorAll('.nav-link').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.view === state.view);
+  });
+  document.querySelectorAll('[data-sidebar-layout]').forEach((btn) => {
+    btn.classList.toggle(
+      'is-active',
+      state.view === 'exhibition' && btn.dataset.sidebarLayout === state.exhibitionLayout
+    );
   });
 
   document.body.dataset.view = state.view;
@@ -509,8 +750,14 @@ function renderEmptyState() {
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+function getEffectiveCanvasWidth() {
+  const vw = window.innerWidth || 1280;
+  const sidebarOpen = vw >= 960 && !document.body.classList.contains('is-sidebar-collapsed');
+  return sidebarOpen ? Math.max(360, vw - 260) : vw;
+}
+
 function getViewportTier() {
-  const w = window.innerWidth || 1280;
+  const w = getEffectiveCanvasWidth();
   if (w >= 1400) return 'xl';
   if (w >= 1200) return 'lg';
   if (w >= 960) return 'md';
@@ -519,17 +766,17 @@ function getViewportTier() {
 }
 
 function getMasonryColCount(mode, itemCount) {
-  const w = window.innerWidth || 1280;
+  const w = getEffectiveCanvasWidth();
   let maxCols;
   if (mode === 'canvas') {
-    if (w >= 1400) maxCols = 5;
-    else if (w >= 1060) maxCols = 4;
-    else if (w >= 680) maxCols = 3;
+    if (w >= 1360) maxCols = 5;
+    else if (w >= 1020) maxCols = 4;
+    else if (w >= 660) maxCols = 3;
     else maxCols = 2;
   } else {
     // Timeline sits beside the sticky year rail on >= 960px
-    if (w >= 1320) maxCols = 4;
-    else if (w >= 680) maxCols = 3;
+    if (w >= 1280) maxCols = 4;
+    else if (w >= 660) maxCols = 3;
     else maxCols = 2;
   }
   return Math.max(1, Math.min(maxCols, itemCount));
@@ -613,9 +860,12 @@ function formatMonthTag(dateStr, includeYear) {
 }
 
 function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3, delayIndex = 0 } = {}) {
+  const model3d = getArtworkModel3D(item);
   const imgSrc = colCount <= 2 ? item.imageSrc : item.thumbSrc || item.imageSrc;
   const dateTag = formatMonthTag(item.date, showYear);
-  const metaLine = [dateTag, item.age.short, item.call.subjectLabel].filter(Boolean).join(' · ');
+  const metaLine = [model3d ? '◇ 3D · Drag to orbit' : null, dateTag, item.age.short, item.call.subjectLabel]
+    .filter(Boolean)
+    .join(' · ');
   const acq = item.acquisition;
   const acqBadge = acq?.sold
     ? `<span class="cosmos-acq-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>`
@@ -628,18 +878,11 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
     ? esc(acq.priceFormatted)
     : esc([dateTag, item.age.short].filter(Boolean).join(' · '));
 
-  return `
-    <figure
-      class="cosmos-plate"
-      data-open-lightbox="${esc(item.id)}"
-      tabindex="0"
-      role="button"
-      style="--plate-delay:${Math.min(delayIndex * 26, 260)}ms"
-      aria-label="Inspect ${esc(item.title)} (${esc(item.age.label)}, ${acq?.sold ? 'Sold' : acq?.priceFormatted || ''})"
-    >
-      <div class="cosmos-plate-media protected-media">
-        ${item.favorite ? '<span class="cosmos-star" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
+  const mediaHtml = model3d
+    ? renderInline3DModelViewer(item, { context: 'cosmos', eager })
+    : `
         <img
+          ${studioImgAttrs(item)}
           src="${esc(imgSrc)}"
           alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}"
           ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''}
@@ -648,6 +891,21 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
           decoding="async"
         />
         <span class="img-protect-shield" aria-hidden="true"></span>
+      `;
+
+  return `
+    <figure
+      class="cosmos-plate${model3d ? ' is-3d-plate' : ''}"
+      data-open-lightbox="${esc(item.id)}"
+      tabindex="0"
+      role="button"
+      style="--plate-delay:${Math.min(delayIndex * 26, 260)}ms"
+      aria-label="Inspect ${esc(item.title)} (${esc(item.age.label)}, ${acq?.sold ? 'Sold' : acq?.priceFormatted || ''})"
+    >
+      <div class="cosmos-plate-media protected-media${model3d ? ' is-3d-media' : ''}">
+        ${item.favorite ? '<span class="cosmos-star" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
+        ${render360Badge(item, 'is-corner-tr')}
+        ${mediaHtml}
         <div class="cosmos-plate-overlay" aria-hidden="true">
           <div class="cosmos-overlay-top">
             <span class="cosmos-overlay-code">${esc(item.call.code)}</span>
@@ -1047,38 +1305,42 @@ function renderExhibitionView(items) {
             .filter(Boolean)
             .join(' · ');
 
+          const model3d = getArtworkModel3D(item);
+          const editorialMediaHtml = model3d
+            ? renderInline3DModelViewer(item, { context: 'editorial', eager: idx < 2 })
+            : `
+                    <img ${studioImgAttrs(item)} src="${esc(item.imageSrc)}" alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}" ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''} draggable="false" decoding="async" />
+                    <span class="img-protect-shield" aria-hidden="true"></span>
+                  `;
+
           return `
             <article class="exhibition-row ${reversed}" data-id="${esc(item.id)}">
               <div class="plate-col">
-                <figure class="plate-frame" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button" aria-label="Inspect ${esc(item.title)}">
-                  <div class="plate-img-wrap protected-media">
-                    <img src="${esc(item.imageSrc)}" alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}" ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''} draggable="false" decoding="async" />
-                    <span class="img-protect-shield" aria-hidden="true"></span>
+                <figure class="plate-frame${model3d ? ' is-3d-plate' : ''}" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button" aria-label="Inspect ${esc(item.title)}">
+                  <div class="plate-img-wrap protected-media${model3d ? ' is-3d-media' : ''}">
+                    ${render360Badge(item, 'is-corner-tl')}
+                    ${editorialMediaHtml}
                   </div>
                   <figcaption class="plate-caption-bar">
                     <span>FIG. ${figNum} · ${esc(item.call.full)}</span>
-                    <span>${esc(item.medium || item.paper || item.call.subjectLabel)}</span>
+                    <span>${model3d ? '◇ 3D · Drag to orbit' : esc(item.medium || item.paper || item.call.subjectLabel)}</span>
                   </figcaption>
                 </figure>
               </div>
 
               <div class="copy-col">
-                <div class="call-header">
-                  <div class="call-stamp">
-                    <span class="call-dot" aria-hidden="true"></span>
-                    <span>${esc(item.call.full)}</span>
-                    <span class="age-pill">${esc(item.age.label)}</span>
-                  </div>
+                <div class="editorial-top-bar">
+                  <button class="editorial-title-pill" type="button" data-open-lightbox="${esc(item.id)}">
+                    <span class="editorial-title-text">${esc(item.title)}</span>
+                  </button>
                   ${
                     isCurator
-                      ? `<button class="star-btn ${item.favorite ? 'is-starred' : ''}" type="button" data-toggle-star="${esc(item.id)}" aria-label="${item.favorite ? 'Remove star' : 'Star artwork'}" title="${item.favorite ? 'Starred' : 'Star work'}">${item.favorite ? '★' : '☆'}</button>`
+                      ? `<button class="star-btn editorial-star-circle ${item.favorite ? 'is-starred' : ''}" type="button" data-toggle-star="${esc(item.id)}" aria-label="${item.favorite ? 'Remove star' : 'Star artwork'}" title="${item.favorite ? 'Starred' : 'Star work'}">${item.favorite ? '★' : '☆'}</button>`
                       : item.favorite
-                      ? `<span class="star-btn is-starred" aria-label="Featured highlight" title="Featured highlight">★</span>`
+                      ? `<span class="star-btn editorial-star-circle is-starred" aria-label="Featured highlight" title="Featured highlight">★</span>`
                       : ''
                   }
                 </div>
-
-                <h2 class="work-title">${esc(item.title)}</h2>
 
                 ${
                   item.story
@@ -1086,24 +1348,24 @@ function renderExhibitionView(items) {
                     : ''
                 }
 
+                <div class="editorial-pill-strip">
+                  ${
+                    item.acquisition?.sold
+                      ? `<span class="editorial-meta-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD · <span class="acq-strike">${esc(item.acquisition.priceFormatted)}</span></span>`
+                      : `<span class="editorial-meta-pill is-available">${esc(item.acquisition?.priceFormatted || '')} · AVAILABLE</span>`
+                  }
+                  <span class="editorial-meta-pill">${esc(item.age.label)}</span>
+                  <span class="editorial-meta-pill">${esc(item.call.subjectLabel)}</span>
+                </div>
+
                 <dl class="meta-colophon">
-                  <div class="meta-row">
-                    <dt class="meta-label">Acquisition</dt>
-                    <dd class="meta-value">
-                      ${
-                        item.acquisition?.sold
-                          ? `<span class="inline-acq is-sold"><span class="sold-dot" aria-hidden="true"></span>Sold · <span class="acq-strike">${esc(item.acquisition.priceFormatted)}</span></span>`
-                          : `<span class="inline-acq">${esc(item.acquisition?.priceFormatted || '')} · Available</span>`
-                      }
-                    </dd>
-                  </div>
                   <div class="meta-row">
                     <dt class="meta-label">Date</dt>
                     <dd class="meta-value">${esc(formatLongDate(item.date))} ${renderSourceBadge(item.metadata)}</dd>
                   </div>
                   <div class="meta-row">
-                    <dt class="meta-label">Class</dt>
-                    <dd class="meta-value">${esc(item.call.ageClassLabel)} ${esc(item.call.ageClassTitle)} · ${esc(item.call.subjectLabel)}</dd>
+                    <dt class="meta-label">Volume</dt>
+                    <dd class="meta-value">${esc(item.ageClass.range)} · ${esc(item.call.ageClassTitle)}</dd>
                   </div>
                   ${
                     item.medium || item.paper
@@ -1117,7 +1379,7 @@ function renderExhibitionView(items) {
                     captureInfo
                       ? `<div class="meta-row">
                           <dt class="meta-label">Capture</dt>
-                          <dd class="meta-value mono" style="font-size:0.75rem;color:var(--ink-secondary);">${esc(captureInfo)}</dd>
+                          <dd class="meta-value mono" style="font-size:0.74rem;color:var(--ink-secondary);">${esc(captureInfo)}</dd>
                         </div>`
                       : ''
                   }
@@ -1127,15 +1389,30 @@ function renderExhibitionView(items) {
                   </div>
                 </dl>
 
-                <div class="work-links">
-                  <button class="editorial-link" type="button" data-open-lightbox="${esc(item.id)}">Inspect plate ↗</button>
-                  <button class="editorial-link" type="button" data-open-inquiry="${esc(item.id)}">${item.acquisition?.sold ? 'Inquire similar' : 'Inquire ↗'}</button>
-                  <button class="editorial-link" type="button" data-share-plate="${esc(item.id)}" style="color:var(--ink-secondary);">Copy link</button>
-                  ${
-                    isCurator
-                      ? `<button class="editorial-link" type="button" data-open-edit="${esc(item.id)}" style="color:var(--ink-secondary);">Edit entry</button>`
-                      : ''
-                  }
+                <div class="editorial-footer">
+                  <button class="editorial-arrow-rail" type="button" data-open-lightbox="${esc(item.id)}" aria-label="Inspect ${esc(item.title)}">
+                    <span class="editorial-rail-cap">${figNum}</span>
+                    <span class="editorial-rail-line" aria-hidden="true">
+                      <svg viewBox="0 0 220 22" preserveAspectRatio="none" fill="none">
+                        <line x1="0" y1="11" x2="214" y2="11" stroke="currentColor" stroke-width="2.2" vector-effect="non-scaling-stroke" />
+                      </svg>
+                      <svg class="editorial-rail-head" width="16" height="22" viewBox="0 0 16 22" fill="none">
+                        <path d="M2 3C6 7.5 10.5 10 14.5 11C10.5 12 6 14.5 2 19" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                    <span class="editorial-rail-cap">${esc(item.ageClass.range.toUpperCase())}</span>
+                  </button>
+
+                  <div class="work-links">
+                    <button class="btn btn-sm ${item.acquisition?.sold ? '' : 'is-cyan-cta'}" type="button" data-open-inquiry="${esc(item.id)}">${item.acquisition?.sold ? 'Inquire similar' : 'Inquire to acquire ↗'}</button>
+                    <button class="btn btn-sm" type="button" data-open-lightbox="${esc(item.id)}">Inspect plate</button>
+                    <button class="btn btn-sm" type="button" data-share-plate="${esc(item.id)}">Copy link</button>
+                    ${
+                      isCurator
+                        ? `<button class="btn btn-sm" type="button" data-open-edit="${esc(item.id)}">Edit</button>`
+                        : ''
+                    }
+                  </div>
                 </div>
               </div>
             </article>
@@ -1171,9 +1448,9 @@ function renderIndexView(items) {
                 </td>
                 <td>
                   <div class="ledger-title-cell">
-                    <img class="ledger-mini-thumb" src="${esc(item.thumbSrc || item.imageSrc)}" alt="" draggable="false" decoding="async" />
+                    <img class="ledger-mini-thumb studio-plate-img" style="${esc(getStudioImageStyle(item.metadata?.studio).cssText)}" src="${esc(item.thumbSrc || item.imageSrc)}" alt="" draggable="false" decoding="async" />
                     <div>
-                      <div class="ledger-title">${esc(item.title)}</div>
+                      <div class="ledger-title">${esc(item.title)} ${render360Badge(item, 'is-inline')}</div>
                       <div class="ledger-sub">${esc(item.call.subjectLabel)}${item.medium ? ` · ${esc(item.medium)}` : ''}</div>
                     </div>
                   </div>
@@ -1198,47 +1475,41 @@ function renderIndexView(items) {
   `;
 }
 
-function renderShelvesView(items) {
+function renderYearsView(items) {
   if (!items.length) return renderEmptyState();
 
   const groups = new Map();
   for (const item of items) {
-    const key =
-      state.shelvesGroupBy === 'age'
-        ? String(item.ageClass.code)
-        : state.shelvesGroupBy === 'subject'
-        ? item.call.subjectId
-        : item.date?.slice(0, 4) || 'Undated';
+    const key = String(item.ageClass.code);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
   }
 
-  const orderedKeys = [...groups.keys()].sort((a, b) => {
-    if (state.shelvesGroupBy === 'age') return Number(a) - Number(b);
-    if (state.shelvesGroupBy === 'subject') {
-      const sa = state.taxonomy.subjects.find((s) => s.id === a)?.code || '99';
-      const sb = state.taxonomy.subjects.find((s) => s.id === b)?.code || '99';
-      return sa.localeCompare(sb);
-    }
-    return b.localeCompare(a);
-  });
+  const orderedKeys = [...groups.keys()].sort((a, b) =>
+    state.yearsOrder === 'desc' ? Number(b) - Number(a) : Number(a) - Number(b)
+  );
 
-  const groupLabel =
-    state.shelvesGroupBy === 'age'
-      ? 'AGE VOLUMES'
-      : state.shelvesGroupBy === 'subject'
-      ? 'SUBJECT CLASSES'
-      : 'YEAR DRAWERS';
+  const jumpPills = orderedKeys
+    .map((key) => {
+      const cls = state.taxonomy.ageClasses.find((c) => String(c.code) === key) || state.taxonomy.ageClasses[0];
+      const count = groups.get(key).length;
+      return `<button type="button" class="years-jump-pill" data-jump-age-section="${esc(key)}">${esc(cls.range)} <span class="years-jump-count">${count}</span></button>`;
+    })
+    .join('');
 
   const toolbar = `
     <div class="shelves-toolbar">
-      <span class="mono" style="font-size:0.74rem;color:var(--ink-muted);">
-        ${orderedKeys.length} ${groupLabel} · ${items.length} PLATES
-      </span>
-      <div class="segmented" role="group" aria-label="Group shelves by">
-        <button type="button" data-shelf-group="age" class="${state.shelvesGroupBy === 'age' ? 'is-active' : ''}">By Age</button>
-        <button type="button" data-shelf-group="subject" class="${state.shelvesGroupBy === 'subject' ? 'is-active' : ''}">By Subject</button>
-        <button type="button" data-shelf-group="year" class="${state.shelvesGroupBy === 'year' ? 'is-active' : ''}">By Year</button>
+      <div class="years-toolbar-left">
+        <span class="mono" style="font-size:0.74rem;color:var(--ink-muted);">
+          ${orderedKeys.length} ${orderedKeys.length === 1 ? 'AGE' : 'AGES'} · ${items.length} ${items.length === 1 ? 'WORK' : 'WORKS'}
+        </span>
+        <div class="years-jump-pills" role="navigation" aria-label="Jump to age">
+          ${jumpPills}
+        </div>
+      </div>
+      <div class="segmented" role="group" aria-label="Sort ages">
+        <button type="button" data-years-order="asc" class="${state.yearsOrder === 'asc' ? 'is-active' : ''}">Youngest first</button>
+        <button type="button" data-years-order="desc" class="${state.yearsOrder === 'desc' ? 'is-active' : ''}">Latest first</button>
       </div>
     </div>
   `;
@@ -1246,38 +1517,41 @@ function renderShelvesView(items) {
   const body = orderedKeys
     .map((key) => {
       const list = groups.get(key);
-      let code = key;
-      let heading = `Collected Works of ${key}`;
-      let sub = `${list.length} ${list.length === 1 ? 'plate' : 'plates'}`;
-      if (state.shelvesGroupBy === 'age') {
-        const cls = state.taxonomy.ageClasses.find((c) => String(c.code) === key) || state.taxonomy.ageClasses[0];
-        code = cls.label;
-        heading = cls.title;
-        sub = `${cls.range} · ${list.length} ${list.length === 1 ? 'plate' : 'plates'}`;
-      } else if (state.shelvesGroupBy === 'subject') {
-        const subj = state.taxonomy.subjects.find((s) => s.id === key);
-        code = `x${subj?.code || '00'}`;
-        heading = subj?.label || 'General';
-      }
+      const cls = state.taxonomy.ageClasses.find((c) => String(c.code) === key) || state.taxonomy.ageClasses[0];
+      const yrs = list.map((x) => x.date?.slice(0, 4)).filter(Boolean).sort();
+      const yearSpan = yrs.length
+        ? yrs[0] === yrs[yrs.length - 1]
+          ? yrs[0]
+          : `${yrs[0]}–${yrs[yrs.length - 1]}`
+        : '';
+      const countLabel = `${list.length} ${list.length === 1 ? 'work' : 'works'}`;
+      const sub = [yearSpan, countLabel].filter(Boolean).join(' · ');
 
       return `
-        <section class="shelf-group">
+        <section id="years-age-${esc(key)}" class="shelf-group">
           <div class="shelf-header">
-            <h2 class="shelf-title"><span class="shelf-code">${esc(code)}</span>${esc(heading)}</h2>
+            <h2 class="shelf-title">${esc(cls.range)}<span class="shelf-subtitle">${esc(cls.title)}</span></h2>
             <span class="shelf-meta">${esc(sub)}</span>
           </div>
           <div class="shelf-grid">
             ${list
-              .map(
-                (item) => `
-                <article class="shelf-card" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button">
-                  <div class="shelf-card-mat protected-media">
-                    <img src="${esc(item.thumbSrc || item.imageSrc)}" alt="${esc(item.title)}" draggable="false" decoding="async" />
+              .map((item) => {
+                const model3d = getArtworkModel3D(item);
+                const shelfMediaHtml = model3d
+                  ? renderInline3DModelViewer(item, { context: 'shelf' })
+                  : `
+                    <img ${studioImgAttrs(item)} src="${esc(item.thumbSrc || item.imageSrc)}" alt="${esc(item.title)}" draggable="false" decoding="async" />
                     <span class="img-protect-shield" aria-hidden="true"></span>
+                  `;
+                return `
+                <article class="shelf-card${model3d ? ' is-3d-plate' : ''}" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button">
+                  <div class="shelf-card-mat protected-media${model3d ? ' is-3d-media' : ''}">
+                    ${render360Badge(item, 'is-corner-tr')}
+                    ${shelfMediaHtml}
                   </div>
                   <div class="shelf-card-meta">
                     <div class="shelf-card-call">
-                      <span>${esc(item.call.full)}</span>
+                      <span>${esc(item.age.label)}</span>
                       <span>${
                         item.acquisition?.sold
                           ? `<span class="inline-acq is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>`
@@ -1285,11 +1559,11 @@ function renderShelvesView(items) {
                       }</span>
                     </div>
                     <div class="shelf-card-title">${esc(item.title)}</div>
-                    <div style="font-size:0.78rem;color:var(--ink-secondary);">${esc(item.age.label)} · ${esc(item.call.subjectLabel)}</div>
+                    <div style="font-size:0.76rem;color:var(--ink-secondary);">${esc(formatShortDate(item.date))} · ${esc(item.call.subjectLabel)}</div>
                   </div>
                 </article>
-              `
-              )
+              `;
+              })
               .join('')}
           </div>
         </section>
@@ -1320,93 +1594,213 @@ function renderTaxonomyView() {
     },
   };
 
-  const ageCounts = new Map();
-  const subjCounts = new Map();
+  const ageItems = new Map();
+  const subjItems = new Map();
   for (const it of indexed) {
-    ageCounts.set(it.ageClass.code, (ageCounts.get(it.ageClass.code) || 0) + 1);
-    subjCounts.set(it.call.subjectId, (subjCounts.get(it.call.subjectId) || 0) + 1);
+    if (!ageItems.has(it.ageClass.code)) ageItems.set(it.ageClass.code, []);
+    ageItems.get(it.ageClass.code).push(it);
+    if (!subjItems.has(it.call.subjectId)) subjItems.set(it.call.subjectId, []);
+    subjItems.get(it.call.subjectId).push(it);
   }
+
+  const pickSample = (list, usedIds) => {
+    if (!list || !list.length) return null;
+    const withImg = list.filter((it) => it.thumbSrc || it.imageSrc);
+    if (!withImg.length) return null;
+    const chosen =
+      withImg.find((it) => it.featured && !usedIds.has(it.id)) ||
+      withImg.find((it) => !usedIds.has(it.id)) ||
+      withImg.find((it) => it.featured) ||
+      withImg[0];
+    if (chosen) usedIds.add(chosen.id);
+    return chosen;
+  };
+
+  const usedSubjSamples = new Set();
+  const sortedSubjects = getSortedSubjects();
+  const activeSubjects = [];
+  const unusedSubjects = [];
+  for (const s of sortedSubjects) {
+    const list = subjItems.get(s.id) || [];
+    if (list.length > 0) {
+      activeSubjects.push({ ...s, count: list.length, sample: pickSample(list, usedSubjSamples) });
+    } else {
+      unusedSubjects.push(s);
+    }
+  }
+
+  const usedAgeSamples = new Set();
+  const activeAges = [];
+  const unusedAges = [];
+  for (const cls of state.taxonomy.ageClasses) {
+    const list = ageItems.get(cls.code) || [];
+    if (list.length > 0) {
+      activeAges.push({ ...cls, count: list.length, sample: pickSample(list, usedAgeSamples) });
+    } else {
+      unusedAges.push(cls);
+    }
+  }
+
+  const renderThumb = (sample, fallbackCode) =>
+    sample
+      ? `<span class="taxonomy-cat-thumb protected-media">
+           <img src="${esc(sample.thumbSrc || sample.imageSrc)}" alt="" draggable="false" decoding="async" loading="lazy" />
+           <span class="img-protect-shield" aria-hidden="true"></span>
+         </span>`
+      : `<span class="taxonomy-cat-thumb is-fallback mono">${esc(fallbackCode)}</span>`;
 
   return `
     <section class="taxonomy-section">
-      <div class="taxonomy-anatomy-card">
-        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.35rem;">
-          <p class="masthead-kicker" style="margin:0;">${esc(state.taxonomy.systemName.toUpperCase())} · SPECIMEN: ${esc(specimen.title.toUpperCase())}</p>
-          ${isCurator ? `<button id="open-taxonomy-editor-btn" class="btn btn-sm" type="button">Customize classes ✎</button>` : ''}
+      <div class="taxonomy-tables-grid">
+        <div class="taxonomy-col">
+          <div class="taxonomy-col-head">
+            <div class="taxonomy-col-pill">
+              <h2 class="taxonomy-col-title">Subject &amp; Theme Classes</h2>
+              <span class="taxonomy-col-badge is-emerald">${activeSubjects.length} active</span>
+            </div>
+            ${isCurator ? `<button type="button" class="btn btn-sm taxonomy-col-edit" data-open-tax-tab>Edit ✎</button>` : ''}
+          </div>
+
+          <div class="taxonomy-cat-list">
+            ${activeSubjects
+              .map(
+                (s) => `
+              <button class="taxonomy-cat-card" type="button" data-jump-subject="${esc(s.id)}">
+                ${renderThumb(s.sample, `x${s.code}`)}
+                <span class="taxonomy-cat-info">
+                  <span class="taxonomy-cat-eyebrow">
+                    <span class="taxonomy-cat-code">x${esc(s.code)}</span>
+                  </span>
+                  <span class="taxonomy-cat-name">${esc(s.label)}</span>
+                </span>
+                <span class="taxonomy-cat-right">
+                  <span class="taxonomy-cat-count">${s.count} ${s.count === 1 ? 'work' : 'works'}</span>
+                  <span class="taxonomy-cat-arrow" aria-hidden="true">↗</span>
+                </span>
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+
+          ${
+            unusedSubjects.length
+              ? `
+            <div class="taxonomy-unused">
+              <span class="taxonomy-unused-label">Unused classes</span>
+              <div class="taxonomy-unused-pills">
+                ${unusedSubjects
+                  .map(
+                    (s) => `
+                  <span class="taxonomy-unused-pill">
+                    <span class="mono">x${esc(s.code)}</span> ${esc(s.label)}
+                  </span>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
         </div>
 
-        <div class="taxonomy-anatomy-code" aria-label="Example call number ${esc(specimen.call.full)}">
-          <span style="color:var(--ink-muted);font-size:0.6em;margin-right:0.35rem;">${esc(specimen.call.codePrefix)}</span>
-          <span class="taxonomy-part is-age" title="Age volume">${esc(specimen.call.ageDigit)}</span>
-          <span class="taxonomy-part is-subj" title="Subject / theme class">${esc(specimen.call.subjectCode)}</span>
-          <span style="color:var(--ink-muted)">.</span>
-          <span class="taxonomy-part is-date" title="Year and month">${esc(specimen.call.cutter)}</span>
-          <span style="color:var(--ink-muted)">-</span>
-          <span class="taxonomy-part is-seq" title="Accession sequence">${esc(specimen.call.seq)}</span>
-        </div>
+        <div class="taxonomy-col">
+          <div class="taxonomy-col-head">
+            <div class="taxonomy-col-pill">
+              <h2 class="taxonomy-col-title">Age Volumes</h2>
+              <span class="taxonomy-col-badge is-cyan">${activeAges.length} active</span>
+            </div>
+          </div>
 
-        <div class="taxonomy-legend-grid">
-          <div class="taxonomy-legend-item">
-            <h3 style="color:var(--accent);">1. Hundreds (${esc(specimen.call.ageDigit)}00)</h3>
-            <p>${esc(state.profile.childName)}’s completed age in years on the date made — here <strong>${esc(specimen.age.label)}</strong> (${esc(specimen.call.ageClassTitle)}).</p>
+          <div class="taxonomy-cat-list">
+            ${activeAges
+              .map(
+                (cls) => `
+              <button class="taxonomy-cat-card" type="button" data-jump-age="${cls.code}">
+                ${renderThumb(cls.sample, cls.label)}
+                <span class="taxonomy-cat-info">
+                  <span class="taxonomy-cat-eyebrow">
+                    <span class="taxonomy-cat-code">${esc(cls.label)}</span>
+                    <span class="taxonomy-cat-sub">${esc(cls.range)}</span>
+                  </span>
+                  <span class="taxonomy-cat-name">${esc(cls.title)}</span>
+                </span>
+                <span class="taxonomy-cat-right">
+                  <span class="taxonomy-cat-count">${cls.count} ${cls.count === 1 ? 'work' : 'works'}</span>
+                  <span class="taxonomy-cat-arrow" aria-hidden="true">↗</span>
+                </span>
+              </button>
+            `
+              )
+              .join('')}
           </div>
-          <div class="taxonomy-legend-item">
-            <h3>2. Tens (x${esc(specimen.call.subjectCode)})</h3>
-            <p>Subject &amp; theme division — here <strong>${esc(specimen.call.subjectLabel)}</strong>.</p>
-          </div>
-          <div class="taxonomy-legend-item">
-            <h3 style="color:var(--ok);">3. Cutter (.${esc(specimen.call.cutter)})</h3>
-            <p>Chronological year and month (<span class="mono">YYMM</span>) read automatically from photo EXIF metadata or filename timestamps.</p>
-          </div>
-          <div class="taxonomy-legend-item">
-            <h3>4. Suffix (-${esc(specimen.call.seq)})</h3>
-            <p>Sequential accession slot within the same age, subject class, and month.</p>
-          </div>
+
+          ${
+            unusedAges.length
+              ? `
+            <div class="taxonomy-unused">
+              <span class="taxonomy-unused-label">Other age volumes (000–900)</span>
+              <div class="taxonomy-unused-pills">
+                ${unusedAges
+                  .map(
+                    (cls) => `
+                  <span class="taxonomy-unused-pill" title="${esc(cls.title)}">
+                    <span class="mono">${esc(cls.label)}</span> ${esc(cls.range)} · ${esc(cls.title)}
+                  </span>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
         </div>
       </div>
 
-      <div class="taxonomy-tables-grid">
-        <div>
-          <h2 class="key-heading">Age Volumes (000–900)</h2>
-          <div style="border-top:1px solid var(--rule-strong);">
-            ${state.taxonomy.ageClasses
-              .map((cls) => {
-                const cnt = ageCounts.get(cls.code) || 0;
-                return `
-                <button class="key-row" type="button" data-jump-age="${cls.code}" ${cnt === 0 ? 'disabled' : ''}>
-                  <span class="key-row-left">
-                    <span class="key-row-code">${cls.label}</span>
-                    <span><strong>${esc(cls.title)}</strong> <span style="color:var(--ink-muted);font-size:0.84rem;">· ${esc(cls.range)}</span></span>
-                  </span>
-                  <span class="key-row-count">${cnt} ${cnt === 1 ? 'work' : 'works'}</span>
-                </button>
-              `;
-              })
-              .join('')}
+      <div class="taxonomy-key-bar" aria-label="Archival call number key">
+        <div class="taxonomy-key-top">
+          <div class="taxonomy-key-main">
+            <span class="taxonomy-key-badge">Call Key</span>
+            <div class="taxonomy-key-code" aria-label="Example call number ${esc(specimen.call.full)}">
+              <span class="tax-code-prefix">${esc(specimen.call.codePrefix)}</span>
+              <span class="tax-code-chip is-age" title="Age volume (${esc(specimen.call.ageDigit)}00)">${esc(specimen.call.ageDigit)}</span>
+              <span class="tax-code-chip is-subj" title="Subject class (x${esc(specimen.call.subjectCode)})">${esc(specimen.call.subjectCode)}</span>
+              <span class="tax-code-sep">.</span>
+              <span class="tax-code-chip is-date" title="Year &amp; month (YYMM)">${esc(specimen.call.cutter)}</span>
+              <span class="tax-code-sep">-</span>
+              <span class="tax-code-chip is-seq" title="Accession sequence">${esc(specimen.call.seq)}</span>
+            </div>
+            <span class="taxonomy-key-specimen">Specimen · ${esc(specimen.title)}</span>
+          </div>
+          <div class="taxonomy-key-actions">
+            <span class="taxonomy-key-summary">${indexed.length} works · ${activeSubjects.length} themes · ${activeAges.length} ages</span>
+            ${isCurator ? `<button id="open-taxonomy-editor-btn" class="btn btn-sm" type="button">Customize ✎</button>` : ''}
           </div>
         </div>
 
-        <div>
-          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:0.75rem;margin-bottom:1rem;">
-            <h2 class="key-heading" style="margin:0;">Subject &amp; Theme Classes (00–99)</h2>
-            ${isCurator ? `<button type="button" class="editorial-link" style="font-size:0.76rem;" data-open-tax-tab>Edit list</button>` : ''}
-          </div>
-          <div style="border-top:1px solid var(--rule-strong);">
-            ${getSortedSubjects()
-              .map((s) => {
-                const cnt = subjCounts.get(s.id) || 0;
-                return `
-                <button class="key-row" type="button" data-jump-subject="${esc(s.id)}" ${cnt === 0 ? 'disabled' : ''}>
-                  <span class="key-row-left">
-                    <span class="key-row-code">x${esc(s.code)}</span>
-                    <span>${esc(s.label)}</span>
-                  </span>
-                  <span class="key-row-count">${cnt} ${cnt === 1 ? 'work' : 'works'}</span>
-                </button>
-              `;
-              })
-              .join('')}
-          </div>
+        <div class="taxonomy-key-legend">
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-age" aria-hidden="true"></span>
+            <span class="mono"><strong>${esc(specimen.call.ageDigit)}00</strong></span>
+            <span>Age (${esc(specimen.age.label)})</span>
+          </span>
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-subj" aria-hidden="true"></span>
+            <span class="mono"><strong>x${esc(specimen.call.subjectCode)}</strong></span>
+            <span>Subject (${esc(specimen.call.subjectLabel)})</span>
+          </span>
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-date" aria-hidden="true"></span>
+            <span class="mono"><strong>.${esc(specimen.call.cutter)}</strong></span>
+            <span>Date (YYMM)</span>
+          </span>
+          <span class="taxonomy-key-part">
+            <span class="taxonomy-key-dot is-seq" aria-hidden="true"></span>
+            <span class="mono"><strong>-${esc(specimen.call.seq)}</strong></span>
+            <span>Sequence #</span>
+          </span>
         </div>
       </div>
     </section>
@@ -1478,8 +1872,13 @@ function renderApp() {
 
   if (state.view === 'exhibition') mount.innerHTML = renderExhibitionView(items);
   else if (state.view === 'index') mount.innerHTML = renderIndexView(items);
-  else if (state.view === 'shelves') mount.innerHTML = renderShelvesView(items);
+  else if (state.view === 'years') mount.innerHTML = renderYearsView(items);
   else if (state.view === 'taxonomy') mount.innerHTML = renderTaxonomyView();
+
+  if ((state.view === 'exhibition' || state.view === 'years') && items.some((a) => Boolean(getArtworkModel3D(a)))) {
+    ensureModelViewerLoaded().catch(() => {});
+    if (state.lightboxId) setCard3DAutoRotate(false);
+  }
 
   setupTimelineObserver();
 }
@@ -1602,6 +2001,7 @@ function switchDepositTab(tab) {
   document.getElementById('deposit-files-footer').hidden = next !== 'files';
 
   if (next === 'files') {
+    renderDepositBackdropBar();
     renderIntakeQueue();
   } else {
     renderDrivePanel();
@@ -1626,6 +2026,459 @@ function closeDepositDrawer() {
   el.setAttribute('aria-hidden', 'true');
 }
 
+function renderFrameSwatchStrip({ activeId = 'none', attrName = 'data-deposit-frame', disabled = false } = {}) {
+  const safeActive = getStudioFrameConfig(activeId).id;
+  return `
+    <div class="frame-picker-block">
+      <span class="mono backdrop-flatness-label">MATTE, BORDER OR FRAME</span>
+      <div class="frame-swatch-strip" role="radiogroup" aria-label="Choose matte, border, or frame">
+        ${STUDIO_FRAMES.map(
+          (fr) => `
+          <button
+            type="button"
+            class="frame-swatch-pill ${safeActive === fr.id ? 'is-active' : ''}"
+            ${attrName}="${esc(fr.id)}"
+            role="radio"
+            aria-checked="${safeActive === fr.id ? 'true' : 'false'}"
+            title="${esc(fr.desc)}"
+            ${disabled ? 'disabled' : ''}
+          >
+            <span class="frame-swatch-icon is-frame-${esc(fr.id)}" aria-hidden="true"></span>
+            <span>${esc(fr.shortLabel)}</span>
+          </button>
+        `
+        ).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderDepositBackdropBar() {
+  const mount = document.getElementById('deposit-backdrop-bar');
+  if (!mount) return;
+  const prefs = state.backdropPrefs;
+  const activeCfg = getStudioBackdropConfig(prefs.backdrop);
+  const activeFlatness = getPaperFlatnessConfig(prefs.paperFlatness);
+  const activeSensitivity = getCutoutSensitivityConfig(prefs.cutoutSensitivity);
+  const activeFrame = getStudioFrameConfig(prefs.frame);
+  const anyBusy = state.intakeQueue.some((q) => q.studioBusy);
+  const queuedNeedsApply = state.intakeQueue.some(
+    (q) =>
+      q.previewable &&
+      (!q.studio?.backdropMode ||
+        q.studio.backdropMode === 'original' ||
+        q.studio.backdrop !== prefs.backdrop ||
+        q.studio.backdropMode !== prefs.mode ||
+        (q.studio.paperFlatness || 'natural') !== activeFlatness.id ||
+        (q.studio.cutoutSensitivity || 'high') !== activeSensitivity.id ||
+        (q.studio.frame || 'none') !== activeFrame.id)
+  );
+
+  mount.innerHTML = `
+    <div class="deposit-backdrop-card">
+      <div class="deposit-backdrop-head">
+        <div class="deposit-backdrop-title-group">
+          <span class="mono edit-acquisition-label">UNIFORM STUDIO BACKDROP &amp; FRAMING</span>
+          <span class="deposit-backdrop-sub">Cleans up backgrounds (tuned for white paper on white backgrounds) — then dress with a matte, border, or gallery frame</span>
+        </div>
+        <button
+          type="button"
+          class="studio-action-pill ${prefs.autoApply ? 'is-highlight' : ''}"
+          data-deposit-toggle-auto-backdrop
+          aria-pressed="${prefs.autoApply ? 'true' : 'false'}"
+        >
+          ${prefs.autoApply ? '✓ Auto on Upload' : 'Auto: Off'}
+        </button>
+      </div>
+
+      <div class="backdrop-swatch-strip" role="radiogroup" aria-label="Uniform studio backdrop color">
+        ${STUDIO_BACKDROPS.map(
+          (b) => `
+          <button
+            type="button"
+            class="backdrop-swatch-pill ${prefs.backdrop === b.id ? 'is-active' : ''}"
+            data-deposit-backdrop="${esc(b.id)}"
+            role="radio"
+            aria-checked="${prefs.backdrop === b.id ? 'true' : 'false'}"
+            title="${esc(b.desc)}"
+            ${anyBusy ? 'disabled' : ''}
+          >
+            <span class="backdrop-swatch-dot" style="background:linear-gradient(180deg, ${esc(b.top)}, ${esc(b.bottom)});"></span>
+            <span>${esc(b.label)}</span>
+          </button>
+        `
+        ).join('')}
+      </div>
+
+      ${renderFrameSwatchStrip({ activeId: activeFrame.id, attrName: 'data-deposit-frame', disabled: anyBusy })}
+
+      <div class="deposit-backdrop-foot">
+        <div class="backdrop-mode-toggle" role="radiogroup" aria-label="Backdrop framing mode">
+          ${STUDIO_BACKDROP_MODES.map(
+            (m) => `
+            <button
+              type="button"
+              class="backdrop-mode-pill ${prefs.mode === m.id ? 'is-active' : ''}"
+              data-deposit-backdrop-mode="${esc(m.id)}"
+              role="radio"
+              aria-checked="${prefs.mode === m.id ? 'true' : 'false'}"
+              title="${esc(m.desc)}"
+              ${anyBusy ? 'disabled' : ''}
+            >${m.id === 'ai-cutout' ? '✦ ' : '▢ '}${esc(m.label)}</button>
+          `
+          ).join('')}
+        </div>
+        <div class="backdrop-flatness-group" role="radiogroup" aria-label="AI cutout edge sensitivity">
+          <span class="mono backdrop-flatness-label">AI EDGE</span>
+          <div class="backdrop-mode-toggle">
+            ${STUDIO_CUTOUT_SENSITIVITY.map(
+              (cs) => `
+              <button
+                type="button"
+                class="backdrop-mode-pill ${activeSensitivity.id === cs.id ? 'is-active' : ''}"
+                data-deposit-cutout-sensitivity="${esc(cs.id)}"
+                role="radio"
+                aria-checked="${activeSensitivity.id === cs.id ? 'true' : 'false'}"
+                title="${esc(cs.desc)}"
+                ${anyBusy ? 'disabled' : ''}
+              >${esc(cs.shortLabel)}</button>
+            `
+            ).join('')}
+          </div>
+        </div>
+        <div class="backdrop-flatness-group" role="radiogroup" aria-label="Paper lighting flatness and texture">
+          <span class="mono backdrop-flatness-label">PAPER LIGHT</span>
+          <div class="backdrop-mode-toggle">
+            ${STUDIO_PAPER_FLATNESS.map(
+              (f) => `
+              <button
+                type="button"
+                class="backdrop-mode-pill ${activeFlatness.id === f.id ? 'is-active' : ''}"
+                data-deposit-paper-flatness="${esc(f.id)}"
+                role="radio"
+                aria-checked="${activeFlatness.id === f.id ? 'true' : 'false'}"
+                title="${esc(f.desc)}"
+                ${anyBusy ? 'disabled' : ''}
+              >${esc(f.shortLabel)}</button>
+            `
+            ).join('')}
+          </div>
+        </div>
+        ${
+          queuedNeedsApply
+            ? `<button type="button" class="studio-action-pill is-highlight" data-deposit-apply-all-backdrop ${anyBusy ? 'disabled' : ''}>
+                 ✦ Apply ${esc(activeCfg.shortLabel)}${activeFrame.id !== 'none' ? ` + ${esc(activeFrame.shortLabel)}` : ''} to All (${state.intakeQueue.length})
+               </button>`
+            : ''
+        }
+      </div>
+    </div>
+  `;
+}
+
+async function applyStudioBackdropToAllQueued({ mode, backdrop, paperFlatness, cutoutSensitivity, frame, forceAll = false } = {}) {
+  const targetMode = mode || state.backdropPrefs.mode;
+  const targetBackdrop = backdrop || state.backdropPrefs.backdrop;
+  const targetFlatness = paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  const targetSensitivity = cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high';
+  const targetFrame = frame || state.backdropPrefs.frame || 'none';
+  for (const item of state.intakeQueue) {
+    if (!item.previewable) continue;
+    const curMode = item.studio?.backdropMode || 'original';
+    if (!forceAll && curMode === 'original') continue;
+    if ((item.cutoutSensitivity || 'high') !== targetSensitivity) {
+      item.cutoutBlob = null;
+      item.cutoutGuideBoosted = false;
+    }
+    item.studio = {
+      ...(item.studio || { preset: 'museum', autoPolished: true, rotate90: 0, trim: 0 }),
+      backdropMode: forceAll ? targetMode : curMode,
+      backdrop: targetBackdrop,
+      paperFlatness: targetFlatness,
+      cutoutSensitivity: targetSensitivity,
+      frame: targetFrame,
+      autoPolished: true,
+    };
+    await rebuildIntakeVisuals(item);
+  }
+}
+
+async function rebuildIntakeVisuals(item) {
+  if (!item || !item.previewable) return;
+  const s = item.studio || {
+    preset: 'museum',
+    autoPolished: false,
+    rotate90: 0,
+    trim: 0,
+    backdropMode: 'original',
+    backdrop: state.backdropPrefs.backdrop,
+    paperFlatness: state.backdropPrefs.paperFlatness || 'natural',
+    cutoutSensitivity: state.backdropPrefs.cutoutSensitivity || 'high',
+    frame: state.backdropPrefs.frame || 'none',
+  };
+  const mode = s.backdropMode || 'original';
+  const backdropId = s.backdrop || state.backdropPrefs.backdrop || 'gallery';
+  const paperFlatness = s.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  const cutoutSensitivity = s.cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high';
+  const frameId = s.frame || state.backdropPrefs.frame || 'none';
+  const backdropCfg = getStudioBackdropConfig(backdropId);
+  const sensCfg = getCutoutSensitivityConfig(cutoutSensitivity);
+  const frameCfg = getStudioFrameConfig(frameId);
+
+  if (item.cutoutBlob && item.cutoutSensitivity && item.cutoutSensitivity !== sensCfg.id) {
+    item.cutoutBlob = null;
+    item.cutoutGuideBoosted = false;
+  }
+
+  item.studioBusy = true;
+  item.backdropError = null;
+  item.backdropNote = '';
+  item.backdropStatus =
+    mode === 'ai-cutout' && !item.cutoutBlob
+      ? `Isolating artwork (${sensCfg.shortLabel} edge) & setting ${backdropCfg.label}${frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : ''}…`
+      : mode !== 'original'
+      ? `Applying ${backdropCfg.label}${frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : ''}…`
+      : '';
+  renderDepositBackdropBar();
+  renderIntakeQueue();
+
+  try {
+    const rawSrc = item.origFile || item.rawVisuals?.imageSrc || item.imageSrc;
+
+    if (mode === 'ai-cutout' || mode === 'museum-mat') {
+      let effectiveMode = mode;
+      let cutoutSource = rawSrc;
+      let guideBoosted = Boolean(item.cutoutGuideBoosted);
+
+      if (effectiveMode === 'ai-cutout') {
+        if (!item.cutoutBlob) {
+          try {
+            const prepared = await prepareImageForBackdropApi(rawSrc, 1600, { sensitivity: sensCfg.id });
+            const { blob } = await requestStudioCutoutBlob(prepared.imageUrl, { sensitivity: sensCfg.id });
+            item.cutoutBlob = blob;
+            item.cutoutSensitivity = sensCfg.id;
+            item.cutoutGuideBoosted = Boolean(prepared.guideBoosted);
+            guideBoosted = item.cutoutGuideBoosted;
+          } catch (cutErr) {
+            if (cutErr?.code === 'API_UNAVAILABLE' || cutErr?.code === 'MISSING_FAL_KEY') {
+              effectiveMode = 'museum-mat';
+              s.backdropMode = 'museum-mat';
+              item.backdropError = cutErr.message;
+            } else {
+              throw cutErr;
+            }
+          }
+        }
+        if (effectiveMode === 'ai-cutout' && item.cutoutBlob) {
+          cutoutSource = item.cutoutBlob;
+        }
+      }
+
+      let out;
+      try {
+        out = await compositeArtworkOnBackdrop(cutoutSource, {
+          mode: effectiveMode,
+          originalSource: rawSrc,
+          guideBoosted: effectiveMode === 'ai-cutout' ? guideBoosted : false,
+          sensitivity: sensCfg.id,
+          backdrop: backdropId,
+          paperFlatness,
+          frame: frameId,
+          autoBalance: s.autoPolished !== false,
+          rotate90: s.rotate90 || 0,
+          trim: s.trim || 0,
+          shadow: true,
+        });
+      } catch (compErr) {
+        if (compErr?.code === 'EMPTY_CUTOUT') {
+          s.backdropMode = 'museum-mat';
+          item.backdropError = compErr.message;
+          out = await compositeArtworkOnBackdrop(rawSrc, {
+            mode: 'museum-mat',
+            originalSource: rawSrc,
+            guideBoosted: false,
+            sensitivity: sensCfg.id,
+            backdrop: backdropId,
+            paperFlatness,
+            frame: frameId,
+            autoBalance: s.autoPolished !== false,
+            rotate90: s.rotate90 || 0,
+            trim: s.trim || 0,
+            shadow: true,
+          });
+        } else {
+          throw compErr;
+        }
+      }
+
+      if (out.paperProtected && out.protectionNote) {
+        item.backdropNote = out.protectionNote;
+      }
+      s.paperFlatness = out.paperFlatness || paperFlatness;
+      s.cutoutSensitivity = out.cutoutSensitivity || sensCfg.id;
+      s.frame = out.frame || frameId;
+      item.imageSrc = out.dataUrl;
+      item.thumbDataUrl = out.thumbDataUrl;
+      item.fullBlob = out.fullBlob;
+      item.thumbBlob = out.thumbBlob;
+      item.metadata.width = out.width;
+      item.metadata.height = out.height;
+      // Extract palette strictly from the foreground artwork so uniform backdrop colors don't dominate dots
+      const palCanvas = out.fgCanvas || out.canvas;
+      if (palCanvas) {
+        const pal = extractPigmentPalette(palCanvas, 5);
+        if (pal.length) item.palette = pal;
+      }
+    } else if (!s.autoPolished && !s.rotate90 && !s.trim && item.rawVisuals) {
+      item.imageSrc = item.rawVisuals.imageSrc;
+      item.thumbDataUrl = item.rawVisuals.thumbDataUrl;
+      item.fullBlob = item.rawVisuals.fullBlob;
+      item.thumbBlob = item.rawVisuals.thumbBlob;
+      item.palette = item.rawVisuals.palette;
+      item.metadata.width = item.rawVisuals.width;
+      item.metadata.height = item.rawVisuals.height;
+    } else {
+      const out = await runStudioPolishOnImage(rawSrc, {
+        autoBalance: Boolean(s.autoPolished),
+        rotate90: s.rotate90 || 0,
+        trim: s.trim || 0,
+      });
+      item.imageSrc = out.dataUrl;
+      item.thumbDataUrl = out.thumbDataUrl;
+      item.fullBlob = out.fullBlob;
+      item.thumbBlob = out.thumbBlob;
+      item.metadata.width = out.width;
+      item.metadata.height = out.height;
+      if (out.canvas) {
+        const pal = extractPigmentPalette(out.canvas, 5);
+        if (pal.length) item.palette = pal;
+      }
+    }
+
+    // Keep attached 3D angles cohesively studio-balanced when Auto Studio Polish is toggled
+    if (Array.isArray(item.angles) && item.angles.length) {
+      for (const ang of item.angles) {
+        if (Boolean(ang.autoPolished) === Boolean(s.autoPolished)) continue;
+        if (!s.autoPolished && ang.rawVisuals) {
+          ang.imageSrc = ang.rawVisuals.imageSrc;
+          ang.thumbDataUrl = ang.rawVisuals.thumbDataUrl;
+          ang.fullBlob = ang.rawVisuals.fullBlob;
+          ang.thumbBlob = ang.rawVisuals.thumbBlob;
+          ang.autoPolished = false;
+        } else if (ang.origFile || ang.rawVisuals?.imageSrc) {
+          const out = await runStudioPolishOnImage(ang.origFile || ang.rawVisuals.imageSrc, {
+            autoBalance: Boolean(s.autoPolished),
+            rotate90: 0,
+            trim: s.trim || 0,
+          });
+          ang.imageSrc = out.dataUrl;
+          ang.thumbDataUrl = out.thumbDataUrl;
+          ang.fullBlob = out.fullBlob;
+          ang.thumbBlob = out.thumbBlob;
+          ang.autoPolished = Boolean(s.autoPolished);
+        }
+      }
+    }
+  } catch (err) {
+    item.backdropError = err?.message || 'Could not apply studio backdrop to this image.';
+    showToast(item.backdropError);
+  } finally {
+    item.studioBusy = false;
+    item.backdropStatus = '';
+    renderDepositBackdropBar();
+    renderIntakeQueue();
+  }
+}
+
+async function addAnglesToIntakeItem(queueId, fileList) {
+  const item = state.intakeQueue.find((x) => x.queueId === queueId);
+  if (!item) return;
+  const files = Array.from(fileList || []).filter(
+    (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|avif|gif)$/i.test(f.name)
+  );
+  if (!files.length) return;
+
+  item.studioBusy = true;
+  renderIntakeQueue();
+  const autoPol = Boolean(item.studio?.autoPolished);
+  const trimPct = Number(item.studio?.trim || 0);
+
+  try {
+    for (const file of files) {
+      const visuals = await processImageVisuals(file, 2000, 640);
+      if (!visuals.previewable) continue;
+      const rawVisuals = {
+        imageSrc: visuals.dataUrl,
+        thumbDataUrl: visuals.thumbDataUrl,
+        fullBlob: visuals.fullBlob,
+        thumbBlob: visuals.thumbBlob,
+      };
+      let finalVis = rawVisuals;
+      if (autoPol || trimPct > 0) {
+        const polished = await runStudioPolishOnImage(file, { autoBalance: autoPol, trim: trimPct });
+        finalVis = {
+          imageSrc: polished.dataUrl,
+          thumbDataUrl: polished.thumbDataUrl,
+          fullBlob: polished.fullBlob,
+          thumbBlob: polished.thumbBlob,
+        };
+      }
+      if (!Array.isArray(item.angles)) item.angles = [];
+      item.angles.push({
+        id: uid('ang'),
+        label: `Angle ${item.angles.length + 2}`,
+        origFile: file,
+        rawVisuals,
+        autoPolished: autoPol,
+        ...finalVis,
+      });
+    }
+    if (item.medium === 'Tempera & Acrylic') item.medium = 'Clay & 3D Object';
+    showToast(`Added ${files.length} 3D ${files.length === 1 ? 'angle' : 'angles'} — ready for 360° rotation.`);
+  } catch (err) {
+    showToast(err?.message || 'Could not load extra 3D angles.');
+  } finally {
+    item.studioBusy = false;
+    renderIntakeQueue();
+  }
+}
+
+function combineIntakeQueueInto3D() {
+  if (state.intakeQueue.length < 2) return;
+  const [primary, ...rest] = state.intakeQueue;
+  if (!Array.isArray(primary.angles)) primary.angles = [];
+  for (const r of rest) {
+    if (r.previewable && r.imageSrc) {
+      primary.angles.push({
+        id: uid('ang'),
+        label: `Angle ${primary.angles.length + 2}`,
+        origFile: r.origFile || null,
+        rawVisuals: r.rawVisuals || {
+          imageSrc: r.imageSrc,
+          thumbDataUrl: r.thumbDataUrl,
+          fullBlob: r.fullBlob,
+          thumbBlob: r.thumbBlob,
+        },
+        autoPolished: Boolean(r.studio?.autoPolished),
+        imageSrc: r.imageSrc,
+        thumbDataUrl: r.thumbDataUrl,
+        fullBlob: r.fullBlob,
+        thumbBlob: r.thumbBlob,
+      });
+    }
+    if (Array.isArray(r.angles) && r.angles.length) {
+      for (const a of r.angles) {
+        primary.angles.push({ ...a, label: `Angle ${primary.angles.length + 2}` });
+      }
+    }
+  }
+  if (primary.medium === 'Tempera & Acrylic') primary.medium = 'Clay & 3D Object';
+  state.intakeQueue = [primary];
+  renderDepositBackdropBar();
+  renderIntakeQueue();
+  showToast(`Combined ${1 + primary.angles.length} angles into one rotatable 360° piece.`);
+}
+
 async function handleIncomingFiles(fileList) {
   if (!state.auth.isCurator) return;
   const files = Array.from(fileList || []).filter(
@@ -1640,12 +2493,17 @@ async function handleIncomingFiles(fileList) {
   document.getElementById('intake-status').textContent = `Examining metadata for ${files.length} ${files.length === 1 ? 'file' : 'files'}…`;
 
   const defaultSubj = state.taxonomy.subjects[0]?.id || 'general';
+  const prefs = state.backdropPrefs;
+  const addedItems = [];
+
   for (const file of files) {
     const ab = await file.arrayBuffer();
     const meta = parseImageBuffer(ab, file.name, file.lastModified, file.type);
     const visuals = await processImageVisuals(file, 2000, 640);
+    const width = visuals.naturalWidth || meta.width;
+    const height = visuals.naturalHeight || meta.height;
 
-    state.intakeQueue.push({
+    const queuedItem = {
       queueId: uid('q'),
       title: suggestTitle(file.name, meta.date, meta.embeddedTitle),
       date: meta.date,
@@ -1657,23 +2515,64 @@ async function handleIncomingFiles(fileList) {
       customSold: 'available',
       story: meta.embeddedDescription || '',
       tagsText: '',
+      origFile: file,
+      rawVisuals: {
+        imageSrc: visuals.dataUrl,
+        thumbDataUrl: visuals.thumbDataUrl,
+        fullBlob: visuals.fullBlob,
+        thumbBlob: visuals.thumbBlob,
+        palette: visuals.palette,
+        width,
+        height,
+      },
+      cutoutBlob: null,
       imageSrc: visuals.dataUrl,
       thumbDataUrl: visuals.thumbDataUrl,
       fullBlob: visuals.fullBlob,
       thumbBlob: visuals.thumbBlob,
       previewable: visuals.previewable,
       palette: visuals.palette,
+      studio: {
+        preset: 'museum',
+        autoPolished: Boolean(prefs.autoApply),
+        rotate90: 0,
+        trim: 0,
+        backdropMode: prefs.autoApply ? prefs.mode : 'original',
+        backdrop: prefs.backdrop,
+        paperFlatness: prefs.paperFlatness || 'natural',
+        cutoutSensitivity: prefs.cutoutSensitivity || 'high',
+        frame: prefs.frame || 'none',
+      },
+      studioBusy: false,
+      backdropStatus: '',
+      backdropError: null,
+      backdropNote: '',
+      angles: [],
       showRaw: false,
       metadata: {
         ...meta,
-        width: visuals.naturalWidth || meta.width,
-        height: visuals.naturalHeight || meta.height,
+        width,
+        height,
       },
-    });
+    };
+    state.intakeQueue.push(queuedItem);
+    addedItems.push(queuedItem);
   }
 
+  renderDepositBackdropBar();
   renderIntakeQueue();
-  showToast(`Examined ${files.length} ${files.length === 1 ? 'image' : 'images'} — review dates & call numbers.`);
+
+  if (prefs.autoApply) {
+    for (const item of addedItems) {
+      if (item.previewable && state.intakeQueue.includes(item)) {
+        await rebuildIntakeVisuals(item);
+      }
+    }
+    const cfg = getStudioBackdropConfig(prefs.backdrop);
+    showToast(`Applied ${cfg.label} studio backdrop to ${addedItems.length} ${addedItems.length === 1 ? 'upload' : 'uploads'}.`);
+  } else {
+    showToast(`Examined ${files.length} ${files.length === 1 ? 'image' : 'images'} — review dates, studio backdrop & 3D angles.`);
+  }
 }
 
 async function runSampleExifTest() {
@@ -1704,22 +2603,41 @@ function renderIntakeQueue() {
     return;
   }
 
-  clearBtn.hidden = state.publishing;
-  commitBtn.disabled = state.publishing;
+  const anyStudioBusy = state.intakeQueue.some((q) => q.studioBusy);
+  clearBtn.hidden = state.publishing || anyStudioBusy;
+  commitBtn.disabled = state.publishing || anyStudioBusy;
   const actionVerb = isCloudConfigured ? 'Publish' : 'Catalog';
   commitBtn.textContent = state.publishing
     ? 'Uploading…'
+    : anyStudioBusy
+    ? 'Preparing Studio Backdrop…'
     : state.intakeQueue.length === 1
     ? `${actionVerb} 1 Artwork`
     : `${actionVerb} ${state.intakeQueue.length} Artworks`;
   if (!state.publishing) {
-    statusEl.textContent = `${state.intakeQueue.length} queued · live ${state.taxonomy.codePrefix} call numbers assigned`;
+    statusEl.textContent = anyStudioBusy
+      ? 'Preparing uniform studio backdrop…'
+      : `${state.intakeQueue.length} queued · live ${state.taxonomy.codePrefix} call numbers assigned`;
   }
 
   const subjects = getSortedSubjects();
   const assignedPrefixes = [];
 
+  const combineBanner =
+    state.intakeQueue.length >= 2
+      ? `
+        <div class="intake-combine-banner">
+          <div>
+            <strong>Uploading multiple angles of a 3D piece?</strong>
+            <span>Merge all ${state.intakeQueue.length} queued photos into one interactive 360° rotatable artwork.</span>
+          </div>
+          <button id="combine-3d-queue-btn" class="btn btn-sm is-cyan-cta" type="button">↻ Combine into 360° piece</button>
+        </div>
+      `
+      : '';
+
   container.innerHTML =
+    combineBanner +
     state.intakeQueue
       .map((item) => {
         const preview = previewCallNumber(
@@ -1735,9 +2653,173 @@ function renderIntakeQueue() {
         const confClass =
           item.metadata.dateConfidence === 'high' ? 'is-high' : item.metadata.dateConfidence === 'medium' ? 'is-medium' : '';
 
+        const studio = item.studio || {
+          preset: 'museum',
+          autoPolished: false,
+          rotate90: 0,
+          trim: 0,
+          backdropMode: 'original',
+          backdrop: state.backdropPrefs.backdrop,
+        };
+        const bMode = studio.backdropMode || 'original';
+        const bCfg = getStudioBackdropConfig(studio.backdrop || state.backdropPrefs.backdrop);
+        const fCfg = getStudioFrameConfig(studio.frame || state.backdropPrefs.frame);
+        const studioCss = getStudioImageStyle({ preset: studio.preset }).cssText;
+        const angles = Array.isArray(item.angles) ? item.angles : [];
+        const totalAngles = 1 + angles.length;
+
         const thumbHtml = item.previewable
-          ? `<img class="intake-thumb" src="${esc(item.thumbDataUrl || item.imageSrc)}" alt="" />`
+          ? `<div class="intake-thumb-wrap">
+               <img class="intake-thumb studio-plate-img" style="${esc(studioCss)}" src="${esc(item.thumbDataUrl || item.imageSrc)}" alt="" />
+               ${totalAngles > 1 ? `<span class="badge-360 is-mini">↻ ${totalAngles}</span>` : ''}
+             </div>`
           : `<div class="intake-thumb" style="display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:0.68rem;text-align:center;padding:0.4rem;color:var(--ink-muted);">${esc(item.metadata.container)}<br/>EXIF Read</div>`;
+
+        const studioBarHtml = item.previewable
+          ? `
+            <div class="intake-studio-box">
+              <div class="intake-studio-head">
+                <span class="mono edit-acquisition-label">
+                  STUDIO &amp; FRAMING${bMode !== 'original' ? ` · ${esc(bCfg.shortLabel.toUpperCase())}${fCfg.id !== 'none' ? ` · ${esc(fCfg.shortLabel.toUpperCase())}` : ''}` : ''}
+                </span>
+                <div class="intake-studio-actions">
+                  <button
+                    type="button"
+                    class="studio-action-pill ${bMode === 'ai-cutout' ? 'is-highlight' : ''}"
+                    data-q-backdrop-mode="${esc(item.queueId)}"
+                    data-mode="ai-cutout"
+                    ${item.studioBusy ? 'disabled' : ''}
+                    title="Removes tables & walls cleanly — automatically protects textured paper drawings from clipping"
+                  >✦ Smart Cutout</button>
+                  <button
+                    type="button"
+                    class="studio-action-pill ${bMode === 'museum-mat' ? 'is-highlight' : ''}"
+                    data-q-backdrop-mode="${esc(item.queueId)}"
+                    data-mode="museum-mat"
+                    ${item.studioBusy ? 'disabled' : ''}
+                    title="Keeps full textured paper sheet 100% intact, evens lighting & mounts on uniform backdrop"
+                  >▢ Paper &amp; Mat</button>
+                  <button
+                    type="button"
+                    class="studio-action-pill ${bMode === 'original' ? 'is-active' : ''}"
+                    data-q-backdrop-mode="${esc(item.queueId)}"
+                    data-mode="original"
+                    ${item.studioBusy ? 'disabled' : ''}
+                    title="Use original un-matted camera photo"
+                  >Original</button>
+                </div>
+              </div>
+              ${
+                item.studioBusy && item.backdropStatus
+                  ? `<div class="model3d-progress-bar">
+                       <span class="model3d-spinner" aria-hidden="true"></span>
+                       <span>${esc(item.backdropStatus)}</span>
+                     </div>`
+                  : ''
+              }
+              ${
+                item.backdropError && !item.studioBusy
+                  ? `<div class="backdrop-note-chip">${esc(item.backdropError)}</div>`
+                  : item.backdropNote && !item.studioBusy
+                  ? `<div class="backdrop-note-chip is-info">✓ ${esc(item.backdropNote)}</div>`
+                  : ''
+              }
+              <div class="intake-studio-actions">
+                <button
+                  type="button"
+                  class="studio-action-pill ${studio.autoPolished ? 'is-active' : ''}"
+                  data-q-polish="${esc(item.queueId)}"
+                  ${item.studioBusy ? 'disabled' : ''}
+                  title="Auto white-balance, brighten paper & level contrast"
+                >${item.studioBusy ? 'Working…' : studio.autoPolished ? '✦ Auto-Polished' : '✦ Auto Polish'}</button>
+                <button
+                  type="button"
+                  class="studio-action-pill"
+                  data-q-rotate="${esc(item.queueId)}"
+                  ${item.studioBusy ? 'disabled' : ''}
+                  title="Rotate 90° clockwise"
+                >↻ 90°</button>
+                ${
+                  bMode !== 'ai-cutout'
+                    ? `<button
+                         type="button"
+                         class="studio-action-pill ${studio.trim > 0 ? 'is-active' : ''}"
+                         data-q-trim="${esc(item.queueId)}"
+                         ${item.studioBusy ? 'disabled' : ''}
+                         title="Cycle edge trim crop to remove messy table borders"
+                       >Trim ${studio.trim || 0}%</button>`
+                    : ''
+                }
+              </div>
+              <div class="studio-preset-strip">
+                ${STUDIO_PRESETS.map(
+                  (p) => `
+                  <button
+                    type="button"
+                    class="studio-preset-pill ${studio.preset === p.id ? 'is-active' : ''}"
+                    data-q-preset="${esc(item.queueId)}"
+                    data-preset-id="${esc(p.id)}"
+                    title="${esc(p.desc)}"
+                  >${esc(p.label)}</button>
+                `
+                ).join('')}
+              </div>
+            </div>
+          `
+          : '';
+
+        const anglesBoxHtml = `
+          <div class="intake-angles-box">
+            <div class="intake-studio-head">
+              <span class="mono edit-acquisition-label">3D MODEL &amp; ANGLES · ${item.model3dFile ? '3D .GLB ATTACHED' : totalAngles > 1 ? `${totalAngles} ANGLES (360°)` : 'SINGLE VIEW'}</span>
+              <div class="intake-studio-actions">
+                <label class="studio-action-pill is-file-trigger">
+                  + Add 3D Angles
+                  <input type="file" class="sr-only" multiple accept="image/*,.heic,.heif" data-q-add-angles="${esc(item.queueId)}" />
+                </label>
+                <label class="studio-action-pill is-file-trigger ${item.model3dFile ? 'is-active' : ''}" title="Attach an iPhone Scaniverse / Polycam .glb 3D model">
+                  ${item.model3dFile ? '◇ .glb Attached' : '↑ Attach .glb'}
+                  <input type="file" class="sr-only" accept=".glb,model/gltf-binary" data-q-add-glb="${esc(item.queueId)}" />
+                </label>
+              </div>
+            </div>
+            ${
+              item.model3dFile
+                ? `<div class="model3d-attached-chip">
+                     <span class="mono">◇ ${esc(item.model3dFile.name)} (${esc(formatFileSize(item.model3dFile.size || 0))})</span>
+                     <button type="button" class="editorial-link" style="font-size:0.7rem;" data-q-clear-glb="${esc(item.queueId)}">Remove</button>
+                   </div>`
+                : ''
+            }
+            ${
+              angles.length
+                ? `
+              <div class="angle-filmstrip">
+                <div class="angle-chip is-cover">
+                  <img src="${esc(item.thumbDataUrl || item.imageSrc)}" alt="Cover angle" />
+                  <span class="angle-chip-num">1</span>
+                </div>
+                ${angles
+                  .map(
+                    (a, aIdx) => `
+                  <div class="angle-chip">
+                    <img src="${esc(a.thumbDataUrl || a.imageSrc)}" alt="Angle ${aIdx + 2}" />
+                    <span class="angle-chip-num">${aIdx + 2}</span>
+                    <div class="angle-chip-ctrls">
+                      ${aIdx > 0 ? `<button type="button" data-q-move-angle="${esc(item.queueId)}" data-angle-idx="${aIdx}" data-dir="-1" title="Move earlier">‹</button>` : ''}
+                      ${aIdx < angles.length - 1 ? `<button type="button" data-q-move-angle="${esc(item.queueId)}" data-angle-idx="${aIdx}" data-dir="1" title="Move later">›</button>` : ''}
+                      <button type="button" data-q-del-angle="${esc(item.queueId)}" data-angle-idx="${aIdx}" title="Remove angle">✕</button>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            `
+                : `<p class="edit-acquisition-hint">Upload extra photos walked around a 3D piece (then generate a 3D model in 1 click after publishing), or attach a .glb scan from Scaniverse / Polycam.</p>`
+            }
+          </div>
+        `;
 
         const candidatesHtml =
           (item.metadata.dateCandidates || []).length > 1
@@ -1781,6 +2863,9 @@ function renderIntakeQueue() {
                 </div>
               </div>
             </div>
+
+            ${studioBarHtml}
+            ${anglesBoxHtml}
 
             <div class="intake-grid">
               <div class="field is-full">
@@ -1890,9 +2975,28 @@ async function commitIntakeQueue() {
       const q = state.intakeQueue[i];
       const parsedPrice = parseUsdPriceInput(q.customPrice || '');
       const soldChoice = q.customSold || 'available';
+      const angleCount = Array.isArray(q.angles) ? q.angles.length : 0;
       statusEl.textContent = isCloudConfigured
-        ? `Uploading ${i + 1} of ${total} to cloud storage…`
+        ? `Uploading ${i + 1} of ${total}${angleCount ? ` (+${angleCount} 3D angles)` : ''} to cloud storage…`
         : `Saving ${i + 1} of ${total}…`;
+
+      const hasBackdrop = Boolean(q.studio?.backdropMode && q.studio.backdropMode !== 'original');
+      const studioMeta =
+        q.studio && (q.studio.preset !== 'museum' || q.studio.autoPolished || hasBackdrop)
+          ? {
+              preset: q.studio.preset || 'museum',
+              autoPolished: Boolean(q.studio.autoPolished),
+              ...(hasBackdrop
+                ? {
+                    backdrop: q.studio.backdrop || state.backdropPrefs.backdrop,
+                    backdropMode: q.studio.backdropMode,
+                    paperFlatness: q.studio.paperFlatness || state.backdropPrefs.paperFlatness || 'natural',
+                    cutoutSensitivity: q.studio.cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high',
+                    frame: q.studio.frame || state.backdropPrefs.frame || 'none',
+                  }
+                : {}),
+            }
+          : null;
 
       const created = await createArtworkRecord(
         {
@@ -1909,6 +3013,11 @@ async function commitIntakeQueue() {
           thumbDataUrl: q.thumbDataUrl,
           fullBlob: q.fullBlob,
           thumbBlob: q.thumbBlob,
+          originalFullBlob: hasBackdrop ? q.rawVisuals?.fullBlob || null : null,
+          originalImageSrc: hasBackdrop ? q.rawVisuals?.imageSrc || null : null,
+          originalThumbSrc: hasBackdrop ? q.rawVisuals?.thumbDataUrl || null : null,
+          angles: q.angles || [],
+          model3dFile: q.model3dFile || null,
           palette: q.palette,
           metadata: {
             container: q.metadata.container,
@@ -1926,6 +3035,7 @@ async function commitIntakeQueue() {
             colorSpace: q.metadata.colorSpace,
             orientation: q.metadata.orientation,
             gps: q.metadata.gps,
+            ...(studioMeta ? { studio: studioMeta } : {}),
             ...(parsedPrice.value !== null ? { customPrice: parsedPrice.value } : {}),
             ...(soldChoice === 'sold' ? { customSold: true } : soldChoice === 'available' ? { customSold: false } : {}),
             ...(q.metadata.driveFileId ? { driveFileId: q.metadata.driveFileId } : {}),
@@ -2461,39 +3571,549 @@ function setLightboxScrollLock(locked) {
   document.body.classList.toggle('is-lightbox-open', locked);
 }
 
+function stopTurntableSpin() {
+  if (turntableSpinTimer) {
+    window.clearInterval(turntableSpinTimer);
+    turntableSpinTimer = null;
+  }
+  state.lightboxAutoSpin = false;
+  const spinBtn = document.querySelector('[data-lb-toggle-spin]');
+  if (spinBtn) {
+    spinBtn.classList.remove('is-spinning');
+    spinBtn.innerHTML = `<span aria-hidden="true">↻</span> Spin 360°`;
+  }
+}
+
+function preloadArtworkFrames(frames) {
+  if (!Array.isArray(frames) || frames.length <= 1) return;
+  for (const f of frames) {
+    if (!f?.imageSrc) continue;
+    const pre = new Image();
+    pre.decoding = 'async';
+    pre.src = f.imageSrc;
+  }
+}
+
+function setLightboxAngle(nextIdx, item = null) {
+  const activeItem = item || getIndexedArtworks().find((x) => x.id === state.lightboxId);
+  if (!activeItem) return;
+  const frames = getArtworkFrames(activeItem);
+  if (frames.length <= 1) return;
+  const idx = ((nextIdx % frames.length) + frames.length) % frames.length;
+  state.lightboxAngleIdx = idx;
+  const frame = frames[idx];
+
+  const img = document.getElementById('lb-stage-img');
+  if (img && frame?.imageSrc && img.getAttribute('src') !== frame.imageSrc) {
+    img.src = frame.imageSrc;
+  }
+
+  const deg = Math.round((idx / frames.length) * 360);
+  const readout = document.getElementById('lb-angle-readout');
+  if (readout) {
+    readout.textContent = `${idx + 1} / ${frames.length} · ${deg}°`;
+  }
+
+  const range = document.getElementById('lb-angle-scrubber');
+  if (range) range.value = String(idx);
+
+  document.querySelectorAll('#lightbox-panel [data-lb-angle]').forEach((btn) => {
+    btn.classList.toggle('is-active', Number(btn.dataset.lbAngle) === idx);
+  });
+}
+
+function toggleTurntableSpin() {
+  const item = getIndexedArtworks().find((x) => x.id === state.lightboxId);
+  const frames = getArtworkFrames(item);
+  if (frames.length <= 1) return;
+
+  if (state.lightboxAutoSpin) {
+    stopTurntableSpin();
+    return;
+  }
+
+  state.lightboxAutoSpin = true;
+  const spinBtn = document.querySelector('[data-lb-toggle-spin]');
+  if (spinBtn) {
+    spinBtn.classList.add('is-spinning');
+    spinBtn.innerHTML = `<span aria-hidden="true">⏸</span> Pause`;
+  }
+
+  const intervalMs = frames.length >= 10 ? 220 : frames.length >= 6 ? 340 : 520;
+  turntableSpinTimer = window.setInterval(() => {
+    if (!state.lightboxId || state.lightboxEditing) {
+      stopTurntableSpin();
+      return;
+    }
+    setLightboxAngle(state.lightboxAngleIdx + 1);
+  }, intervalMs);
+}
+
+function applyLiveStudioPreviewToLightbox() {
+  const img = document.getElementById('lb-stage-img');
+  if (!img || !state.lightboxStudioDraft) return;
+  const hasBackdropPreview = Boolean(
+    state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === state.lightboxId
+  );
+  const aspectRatio =
+    img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : null;
+  const st = getStudioImageStyle(state.lightboxStudioDraft, { aspectRatio });
+  img.style.filter = st.filter === 'none' ? '' : st.filter;
+  // When a framed Studio Backdrop preview is open on stage, Straighten & Edge Trim re-composite inside the frame on slider release
+  if (!hasBackdropPreview && st.transform) {
+    img.style.setProperty('--studio-transform', st.transform);
+    img.classList.add('has-studio-transform');
+  } else {
+    img.style.removeProperty('--studio-transform');
+    img.classList.remove('has-studio-transform');
+  }
+}
+
+async function syncLightboxCropPreview(target, crop) {
+  const cleanCrop = normalizeCropRect(crop);
+  if (!target || !cleanCrop) {
+    state.lightboxCropPreview = null;
+    return null;
+  }
+  const cropKey = JSON.stringify(cleanCrop);
+  if (
+    state.lightboxCropPreview &&
+    state.lightboxCropPreview.itemId === target.id &&
+    state.lightboxCropPreview.cropKey === cropKey
+  ) {
+    return state.lightboxCropPreview;
+  }
+  const origUrl = getArtworkOriginalImageUrl(target) || target.imageSrc;
+  const preview = await renderCroppedImagePreview(origUrl, cleanCrop, 1400);
+  state.lightboxCropPreview = {
+    itemId: target.id,
+    cropKey,
+    ...preview,
+  };
+  return state.lightboxCropPreview;
+}
+
+function updateCropOverlayDom(rect) {
+  const overlay = document.getElementById('lb-crop-overlay');
+  if (!overlay || !rect) return;
+  const x = rect.x * 100;
+  const y = rect.y * 100;
+  const w = rect.w * 100;
+  const h = rect.h * 100;
+  const right = Math.max(0, 100 - (x + w));
+  const bottom = Math.max(0, 100 - (y + h));
+
+  const topC = overlay.querySelector('.crop-curtain-top');
+  const botC = overlay.querySelector('.crop-curtain-bottom');
+  const leftC = overlay.querySelector('.crop-curtain-left');
+  const rightC = overlay.querySelector('.crop-curtain-right');
+  const box = overlay.querySelector('.crop-box');
+
+  if (topC) topC.style.height = `${y}%`;
+  if (botC) botC.style.height = `${bottom}%`;
+  if (leftC) {
+    leftC.style.top = `${y}%`;
+    leftC.style.height = `${h}%`;
+    leftC.style.width = `${x}%`;
+  }
+  if (rightC) {
+    rightC.style.top = `${y}%`;
+    rightC.style.height = `${h}%`;
+    rightC.style.width = `${right}%`;
+  }
+  if (box) {
+    box.style.left = `${x}%`;
+    box.style.top = `${y}%`;
+    box.style.width = `${w}%`;
+    box.style.height = `${h}%`;
+  }
+
+  const cropImg = document.getElementById('lb-crop-img');
+  const dimsEl = document.getElementById('lb-crop-dims');
+  if (cropImg && dimsEl && cropImg.naturalWidth && cropImg.naturalHeight) {
+    const pxW = Math.max(1, Math.round(cropImg.naturalWidth * rect.w));
+    const pxH = Math.max(1, Math.round(cropImg.naturalHeight * rect.h));
+    dimsEl.textContent = `${pxW} × ${pxH} px`;
+  }
+}
+
+async function generate3DModelForArtwork(target) {
+  if (!target || state.lightboxGen3dBusy) return;
+  const frames = getArtworkFrames(target);
+  const publicUrls = frames
+    .map((f) => f?.imageSrc || '')
+    .filter((u) => /^https:\/\//i.test(u))
+    .slice(0, 12);
+
+  if (!publicUrls.length) {
+    state.lightboxGen3dErrorCode = 'NO_PUBLIC_IMAGES';
+    state.lightboxGen3dError =
+      'AI 3D reconstruction needs publicly hosted Supabase photos. Publish this artwork on your live Vercel site first, or upload a .glb file directly.';
+    renderLightbox();
+    return;
+  }
+
+  const preset = getGen3dPreset(state.lightboxGen3dQuality);
+  const usedCount = Math.min(publicUrls.length, preset.maxAngles);
+
+  state.lightboxGen3dBusy = true;
+  state.lightboxGen3dError = null;
+  state.lightboxGen3dErrorCode = null;
+  state.lightboxGen3dProgress =
+    usedCount > 1
+      ? `Starting ${preset.label} with ${usedCount} angles…`
+      : `Starting ${preset.label} from cover photo…`;
+  renderLightbox();
+
+  try {
+    const job = await start3DModelGeneration(publicUrls, preset.id);
+    const engineLabel = job.engineLabel || preset.label;
+    const jobInputs = job.inputCount || usedCount;
+    let modelUrl = '';
+    let fileSize = null;
+    let fileName = 'model.glb';
+    const maxAttempts = 120; // ~6 min cap for high-poly 500K / 4K PBR models
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      await new Promise((r) => window.setTimeout(r, attempt === 1 ? 2500 : 3000));
+      const st = await poll3DModelGeneration(job.statusUrl, job.responseUrl);
+      if (st.status === 'FAILED') {
+        throw new Error(st.error || `${engineLabel} reconstruction failed on fal.ai.`);
+      }
+      if (st.status === 'COMPLETED' && st.modelUrl) {
+        modelUrl = st.modelUrl;
+        fileSize = st.fileSize || null;
+        fileName = st.fileName || 'model.glb';
+        break;
+      }
+      if (st.status === 'IN_QUEUE') {
+        const posText = typeof st.queuePosition === 'number' ? ` (#${st.queuePosition + 1} in queue)` : '';
+        state.lightboxGen3dProgress = `${engineLabel}: waiting for GPU runner${posText}…`;
+      } else {
+        state.lightboxGen3dProgress = `${engineLabel}: building high-fidelity mesh from ${jobInputs} ${jobInputs === 1 ? 'photo' : 'angles'} (${attempt * 3}s)…`;
+      }
+      if (state.lightboxId === target.id) renderLightbox();
+    }
+
+    if (!modelUrl) {
+      throw new Error(`${engineLabel} timed out waiting for fal.ai. Please try again.`);
+    }
+
+    const sizeHint = fileSize ? ` (${formatFileSize(fileSize)})` : '';
+    state.lightboxGen3dProgress = `Saving high-fidelity .glb mesh${sizeHint} to your archive…`;
+    if (state.lightboxId === target.id) renderLightbox();
+
+    const oldModelPath = target.metadata?.model3d?.path || null;
+    const year = (target.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+    const cleanFileName = `${(target.title || 'sculpture').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32) || 'model'}-${preset.id}.glb`;
+    let storedModel = null;
+    let bucketWarning = null;
+    let bucketWarningCode = null;
+
+    try {
+      storedModel = await persistGenerated3DModel(target.id, year, modelUrl, {
+        fileName: cleanFileName,
+        fileSize,
+        source: job.modelId || 'fal-ai/hyper3d/rodin/v2.5',
+        quality: job.quality || preset.id,
+        qualityLabel: job.qualityLabel || preset.label.toUpperCase(),
+        inputCount: jobInputs,
+      });
+    } catch (uploadErr) {
+      if (uploadErr?.code === 'BUCKET_MIME_BLOCKED' || uploadErr?.code === 'BUCKET_SIZE_LIMIT') {
+        // Still attach temporary fal URL so user sees their high-poly 3D model immediately, and show the 1-line SQL fix!
+        bucketWarningCode = uploadErr.code;
+        bucketWarning =
+          uploadErr.code === 'BUCKET_SIZE_LIMIT'
+            ? `High-fidelity 3D model generated! It's larger than your bucket's current size limit — run the SQL below in Supabase to raise the limit to 100 MB, then regenerate to archive permanently.`
+            : 'High-fidelity 3D model generated! To store .glb permanently in Supabase, enable model/gltf-binary on your "artworks" bucket (see SQL below).';
+        storedModel = {
+          path: null,
+          url: modelUrl,
+          source: job.modelId || 'fal-ai/hyper3d/rodin/v2.5',
+          quality: job.quality || preset.id,
+          qualityLabel: job.qualityLabel || preset.label.toUpperCase(),
+          fileName: cleanFileName || fileName,
+          fileSize: uploadErr?.fileSize || fileSize,
+          inputCount: jobInputs,
+          isTemporaryUrl: true,
+          createdAt: new Date().toISOString(),
+        };
+      } else {
+        throw uploadErr;
+      }
+    }
+
+    const latestTarget = state.artworks.find((a) => a.id === target.id) || target;
+    const nextMeta = { ...(latestTarget.metadata || {}), model3d: storedModel };
+    const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+    if (oldModelPath && storedModel.path && oldModelPath !== storedModel.path) {
+      removeArtworkAngleFiles([oldModelPath]).catch(() => {});
+    }
+    state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+    await ensureModelViewerLoaded().catch(() => {});
+    state.lightboxStageMode = '3d';
+    state.lightboxModelAutoRotate = true;
+    if (bucketWarning) {
+      state.lightboxGen3dErrorCode = bucketWarningCode;
+      state.lightboxGen3dError = bucketWarning;
+    }
+    renderApp();
+    showToast(`${engineLabel} 3D model ready — drag to orbit & scroll to zoom!`);
+  } catch (err) {
+    state.lightboxGen3dErrorCode = err?.code || 'GEN3D_ERROR';
+    state.lightboxGen3dError = err?.message || 'Could not generate 3D model.';
+    showToast(state.lightboxGen3dError);
+  } finally {
+    state.lightboxGen3dBusy = false;
+    state.lightboxGen3dProgress = '';
+    if (state.lightboxId === target.id) renderLightbox();
+  }
+}
+
+async function previewLightboxStudioBackdrop(target, mode, backdropId, flatnessId, frameId, sensitivityId) {
+  if (!target || state.lightboxBackdropBusy || state.lightboxBakeBusy) return;
+  const cfg = getStudioBackdropConfig(backdropId || state.lightboxBackdropChoice || state.backdropPrefs.backdrop);
+  const flatCfg = getPaperFlatnessConfig(flatnessId || state.lightboxPaperFlatness || state.backdropPrefs.paperFlatness);
+  const frameCfg = getStudioFrameConfig(frameId || state.lightboxFrameChoice || state.backdropPrefs.frame);
+  const sensCfg = getCutoutSensitivityConfig(
+    sensitivityId || state.lightboxCutoutSensitivity || state.backdropPrefs.cutoutSensitivity
+  );
+  const sd = state.lightboxStudioDraft || normalizeStudioSettings(target.metadata?.studio);
+  const activeCrop = normalizeCropRect(sd.crop);
+  const activeTilt = sd.tilt || 0;
+  const activeTrim = sd.trim || 0;
+  const geomKey = JSON.stringify({ crop: activeCrop, tilt: activeTilt, trim: activeTrim, sensitivity: sensCfg.id });
+
+  state.lightboxBackdropChoice = cfg.id;
+  state.lightboxPaperFlatness = flatCfg.id;
+  state.lightboxCutoutSensitivity = sensCfg.id;
+  state.lightboxFrameChoice = frameCfg.id;
+  state.lightboxBackdropBusy = true;
+  state.lightboxCropping = false;
+  state.lightboxStageMode = 'photos';
+  state.lightboxAngleIdx = 0;
+
+  const hasCachedCutout = Boolean(
+    state.lightboxCutoutCache &&
+      state.lightboxCutoutCache.itemId === target.id &&
+      state.lightboxCutoutCache.geomKey === geomKey &&
+      state.lightboxCutoutCache.blob
+  );
+  const frameSuffix = frameCfg.id !== 'none' ? ` + ${frameCfg.shortLabel}` : '';
+  state.lightboxBackdropStatus =
+    mode === 'ai-cutout' && !hasCachedCutout
+      ? `Isolating artwork (${sensCfg.shortLabel} edge sensitivity) for ${cfg.label}${frameSuffix}…`
+      : `Rendering ${cfg.label}${frameSuffix} (${flatCfg.shortLabel}) preview…`;
+  renderLightbox();
+
+  try {
+    // Always work from the untouched original camera photo if backed up
+    const sourceUrl = getArtworkOriginalImageUrl(target) || target.imageSrc;
+    let effectiveMode = mode;
+    let compSource = sourceUrl;
+    let sourceAlreadyCropped = false;
+    let guideBoosted = false;
+
+    if (effectiveMode === 'ai-cutout') {
+      if (!hasCachedCutout) {
+        try {
+          const prepared = await prepareImageForBackdropApi(sourceUrl, 1600, {
+            crop: activeCrop,
+            tilt: activeTilt,
+            trim: activeTrim,
+            sensitivity: sensCfg.id,
+          });
+          const { blob } = await requestStudioCutoutBlob(prepared.imageUrl, { sensitivity: sensCfg.id });
+          state.lightboxCutoutCache = {
+            itemId: target.id,
+            geomKey,
+            blob,
+            guideBoosted: Boolean(prepared.guideBoosted),
+          };
+        } catch (cutErr) {
+          if (cutErr?.code === 'API_UNAVAILABLE' || cutErr?.code === 'MISSING_FAL_KEY') {
+            effectiveMode = 'museum-mat';
+            showToast(cutErr.message);
+          } else {
+            throw cutErr;
+          }
+        }
+      }
+      if (
+        effectiveMode === 'ai-cutout' &&
+        state.lightboxCutoutCache?.itemId === target.id &&
+        state.lightboxCutoutCache?.geomKey === geomKey
+      ) {
+        compSource = state.lightboxCutoutCache.blob;
+        sourceAlreadyCropped = true;
+        guideBoosted = Boolean(state.lightboxCutoutCache.guideBoosted);
+      }
+    }
+
+    let processed;
+    try {
+      processed = await compositeArtworkOnBackdrop(compSource, {
+        mode: effectiveMode,
+        originalSource: sourceUrl,
+        crop: activeCrop,
+        sourceAlreadyCropped,
+        guideBoosted: effectiveMode === 'ai-cutout' ? guideBoosted : false,
+        sensitivity: sensCfg.id,
+        backdrop: cfg.id,
+        paperFlatness: flatCfg.id,
+        frame: frameCfg.id,
+        autoBalance: true,
+        tilt: activeTilt,
+        trim: activeTrim,
+        shadow: true,
+      });
+    } catch (compErr) {
+      if (compErr?.code === 'EMPTY_CUTOUT') {
+        effectiveMode = 'museum-mat';
+        showToast(compErr.message);
+        processed = await compositeArtworkOnBackdrop(sourceUrl, {
+          mode: 'museum-mat',
+          originalSource: sourceUrl,
+          crop: activeCrop,
+          sourceAlreadyCropped: false,
+          guideBoosted: false,
+          sensitivity: sensCfg.id,
+          backdrop: cfg.id,
+          paperFlatness: flatCfg.id,
+          frame: frameCfg.id,
+          autoBalance: true,
+          tilt: activeTilt,
+          trim: activeTrim,
+          shadow: true,
+        });
+      } else {
+        throw compErr;
+      }
+    }
+
+    const palCanvas = processed.fgCanvas || processed.canvas;
+    const palette = palCanvas ? extractPigmentPalette(palCanvas, 5) : target.palette;
+    state.lightboxBackdropDraft = {
+      itemId: target.id,
+      mode: processed.backdropMode || effectiveMode,
+      requestedMode: mode,
+      backdrop: cfg.id,
+      paperFlatness: flatCfg.id,
+      cutoutSensitivity: sensCfg.id,
+      frame: frameCfg.id,
+      crop: activeCrop,
+      paperProtected: Boolean(processed.paperProtected),
+      protectionNote: processed.protectionNote || '',
+      processed: { ...processed, palette },
+    };
+  } catch (err) {
+    showToast(err?.message || 'Could not generate studio backdrop preview.');
+  } finally {
+    state.lightboxBackdropBusy = false;
+    state.lightboxBackdropStatus = '';
+    if (state.lightboxId === target.id) renderLightbox();
+  }
+}
+
+function setCard3DAutoRotate(enabled) {
+  document.querySelectorAll('model-viewer.card-model-viewer').forEach((el) => {
+    if (enabled) el.setAttribute('auto-rotate', '');
+    else el.removeAttribute('auto-rotate');
+  });
+}
+
 function openLightbox(id, startEditing = false) {
+  stopTurntableSpin();
   state.lightboxId = id;
   state.lightboxEditing = startEditing && state.auth.isCurator;
+  state.lightboxAngleIdx = 0;
+  state.lightboxGen3dError = null;
+  state.lightboxGen3dErrorCode = null;
+  state.lightboxBackdropDraft = null;
+  state.lightboxBackdropStatus = '';
+  state.lightboxCropping = false;
+  state.lightboxCropRect = null;
+  state.lightboxCropPreview = null;
+  state.lightboxCropDirty = false;
   state.confirmDeleteId = null;
+  const item = getIndexedArtworks().find((x) => x.id === id);
+  const model3d = getArtworkModel3D(item);
+  state.lightboxStageMode = model3d ? '3d' : 'photos';
+  state.lightboxModelAutoRotate = true;
+  state.lightboxStudioDraft = state.lightboxEditing ? normalizeStudioSettings(item?.metadata?.studio) : null;
+  state.lightboxBackdropChoice = item?.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
+  state.lightboxPaperFlatness = item?.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  state.lightboxCutoutSensitivity =
+    item?.metadata?.studio?.cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high';
+  state.lightboxFrameChoice = item?.metadata?.studio?.frame || state.backdropPrefs.frame || 'none';
+  if (model3d) ensureModelViewerLoaded().catch(() => {});
+  preloadArtworkFrames(getArtworkFrames(item));
   syncPlateUrl(id);
   const overlay = document.getElementById('lightbox-overlay');
   overlay.classList.add('is-open');
   overlay.setAttribute('aria-hidden', 'false');
   setLightboxScrollLock(true);
+  setCard3DAutoRotate(false);
   renderLightbox();
   const panel = document.getElementById('lightbox-panel');
   if (panel) panel.scrollTop = 0;
 }
 
 function closeLightbox() {
+  stopTurntableSpin();
   state.lightboxId = null;
   state.lightboxEditing = false;
+  state.lightboxAngleIdx = 0;
+  state.lightboxStudioDraft = null;
+  state.lightboxBackdropDraft = null;
+  state.lightboxBackdropStatus = '';
+  state.lightboxCropping = false;
+  state.lightboxCropRect = null;
+  state.lightboxCropPreview = null;
+  state.lightboxCropDirty = false;
+  state.lightboxGen3dError = null;
+  state.lightboxGen3dErrorCode = null;
   state.confirmDeleteId = null;
   syncPlateUrl(null);
+  const lbModel = document.getElementById('lb-model-viewer');
+  if (lbModel) lbModel.removeAttribute('auto-rotate');
   const overlay = document.getElementById('lightbox-overlay');
   overlay.classList.remove('is-open');
   overlay.setAttribute('aria-hidden', 'true');
   setLightboxScrollLock(false);
+  setCard3DAutoRotate(true);
 }
 
 function navigateLightbox(delta) {
   const list = getFilteredArtworks();
   const idx = list.findIndex((x) => x.id === state.lightboxId);
   if (idx === -1 || list.length < 2) return;
+  stopTurntableSpin();
   const next = list[(idx + delta + list.length) % list.length];
+  const model3d = getArtworkModel3D(next);
   state.lightboxId = next.id;
   state.lightboxEditing = false;
+  state.lightboxStageMode = model3d ? '3d' : 'photos';
+  state.lightboxModelAutoRotate = true;
+  state.lightboxAngleIdx = 0;
+  state.lightboxStudioDraft = null;
+  state.lightboxBackdropDraft = null;
+  state.lightboxBackdropStatus = '';
+  state.lightboxCropping = false;
+  state.lightboxCropRect = null;
+  state.lightboxCropPreview = null;
+  state.lightboxCropDirty = false;
+  state.lightboxBackdropChoice = next?.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
+  state.lightboxPaperFlatness = next?.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+  state.lightboxCutoutSensitivity =
+    next?.metadata?.studio?.cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high';
+  state.lightboxFrameChoice = next?.metadata?.studio?.frame || state.backdropPrefs.frame || 'none';
+  state.lightboxGen3dError = null;
+  state.lightboxGen3dErrorCode = null;
   state.confirmDeleteId = null;
+  if (model3d) ensureModelViewerLoaded().catch(() => {});
+  preloadArtworkFrames(getArtworkFrames(next));
   syncPlateUrl(next.id);
   renderLightbox();
   const panel = document.getElementById('lightbox-panel');
@@ -2509,31 +4129,292 @@ function renderLightbox() {
   const list = getFilteredArtworks();
   const pos = list.findIndex((x) => x.id === item.id);
   const acq = item.acquisition;
+  const frames = getArtworkFrames(item);
+  const model3d = getArtworkModel3D(item);
+  const backdropDraft =
+    state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === item.id ? state.lightboxBackdropDraft : null;
+  const showingCrop = Boolean(state.lightboxEditing && isCurator && state.lightboxCropping);
+  const showing3D = Boolean(model3d && state.lightboxStageMode === '3d' && !backdropDraft && !showingCrop);
+  if (showing3D) ensureModelViewerLoaded().catch(() => {});
+
+  const isTurntable = !showing3D && !showingCrop && frames.length > 1;
+  const safeAngleIdx = Math.min(Math.max(0, state.lightboxAngleIdx || 0), frames.length - 1);
+  state.lightboxAngleIdx = safeAngleIdx;
+  const activeFrame = frames[safeAngleIdx] || frames[0];
+  const cropPreview =
+    state.lightboxEditing && isCurator && state.lightboxCropPreview && state.lightboxCropPreview.itemId === item.id
+      ? state.lightboxCropPreview
+      : null;
+  const showUncroppedOrigPreview = Boolean(
+    state.lightboxEditing &&
+      isCurator &&
+      state.lightboxCropDirty &&
+      !cropPreview &&
+      !backdropDraft &&
+      safeAngleIdx === 0 &&
+      hasSavedOriginalPhoto(item)
+  );
+  const stageImageSrc =
+    backdropDraft && safeAngleIdx === 0
+      ? backdropDraft.processed.dataUrl
+      : cropPreview && safeAngleIdx === 0
+      ? cropPreview.dataUrl
+      : showUncroppedOrigPreview
+      ? getArtworkOriginalImageUrl(item)
+      : activeFrame.imageSrc;
+  const origCropUrl = getArtworkOriginalImageUrl(item) || item.imageSrc;
+  const activeDeg = isTurntable ? Math.round((safeAngleIdx / frames.length) * 360) : 0;
+
+  const activeStudio = state.lightboxEditing && state.lightboxStudioDraft ? state.lightboxStudioDraft : item.metadata?.studio;
+  const stageImgAspect =
+    cropPreview && cropPreview.width && cropPreview.height ? cropPreview.width / cropPreview.height : null;
+
+  const stageModeSwitchHtml = model3d && !showingCrop
+    ? `
+      <div class="stage-mode-switch" role="tablist" aria-label="Switch between 3D model and photos">
+        <button type="button" class="stage-mode-pill ${showing3D ? 'is-active' : ''}" data-lb-stage-mode="3d">◇ 3D Model</button>
+        <button type="button" class="stage-mode-pill ${!showing3D ? 'is-active' : ''}" data-lb-stage-mode="photos">Photos${frames.length > 1 ? ` (${frames.length})` : ''}</button>
+      </div>
+    `
+    : '';
+
+  const model3dEngineLabel = formatModel3DEngineLabel(model3d);
+  const model3dDockMeta = [
+    model3dEngineLabel,
+    model3d?.inputCount ? `${model3d.inputCount} ${model3d.inputCount === 1 ? 'PHOTO' : 'ANGLES'}` : null,
+    model3d?.fileSize ? formatFileSize(model3d.fileSize).toUpperCase() : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const model3dDockHtml = showing3D
+    ? `
+      <div class="turntable-dock" aria-label="Interactive 3D model controls">
+        <div class="turntable-dock-left">
+          <button class="turntable-spin-btn ${state.lightboxModelAutoRotate ? 'is-spinning' : ''}" type="button" data-lb-toggle-3d-rotate>
+            <span aria-hidden="true">${state.lightboxModelAutoRotate ? '⏸' : '↻'}</span> ${state.lightboxModelAutoRotate ? 'Pause Spin' : 'Auto-Rotate'}
+          </button>
+          <button class="studio-action-pill" type="button" data-lb-reset-3d-view title="Reset camera angle & zoom">⌖ Reset View</button>
+        </div>
+        <span class="mono model3d-dock-meta">${esc(model3dDockMeta)}</span>
+      </div>
+    `
+    : '';
+
+  const turntableDockHtml = isTurntable
+    ? `
+      <div class="turntable-dock" aria-label="360-degree angle controls">
+        <div class="turntable-dock-left">
+          <button class="turntable-step-btn" type="button" data-lb-angle-step="-1" title="Previous angle" aria-label="Previous angle">‹</button>
+          <button class="turntable-spin-btn ${state.lightboxAutoSpin ? 'is-spinning' : ''}" type="button" data-lb-toggle-spin>
+            <span aria-hidden="true">${state.lightboxAutoSpin ? '⏸' : '↻'}</span> ${state.lightboxAutoSpin ? 'Pause' : 'Spin 360°'}
+          </button>
+          <button class="turntable-step-btn" type="button" data-lb-angle-step="1" title="Next angle" aria-label="Next angle">›</button>
+        </div>
+        ${
+          frames.length <= 10
+            ? `
+          <div class="turntable-thumbs" role="tablist" aria-label="Select angle">
+            ${frames
+              .map(
+                (f, i) => `
+              <button
+                type="button"
+                class="turntable-thumb-btn ${i === safeAngleIdx ? 'is-active' : ''}"
+                data-lb-angle="${i}"
+                title="Angle ${i + 1} of ${frames.length}"
+                aria-label="View angle ${i + 1}"
+              >
+                <img src="${esc(f.thumbSrc || f.imageSrc)}" alt="" draggable="false" />
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+        `
+            : `
+          <div class="turntable-scrubber-wrap">
+            <input
+              id="lb-angle-scrubber"
+              class="turntable-scrubber"
+              type="range"
+              min="0"
+              max="${frames.length - 1}"
+              value="${safeAngleIdx}"
+              aria-label="Rotate angle"
+            />
+          </div>
+        `
+        }
+      </div>
+    `
+    : '';
+
+  const stageMainHtml = showingCrop
+    ? `
+      <div class="lightbox-image-area is-cropping">
+        <div class="turntable-hint-pill is-crop-hint" aria-live="polite">
+          <span aria-hidden="true">✂</span>
+          <span>Drag to crop · <strong id="lb-crop-dims">Original</strong></span>
+        </div>
+        <div class="lightbox-frame-mount is-cropping">
+          <div class="crop-stage-wrap">
+            <img id="lb-crop-img" src="${esc(origCropUrl)}" alt="${esc(item.title)} — original photo" draggable="false" />
+            <div id="lb-crop-overlay" class="crop-stage-overlay" role="application" aria-label="Crop selection on original photo">
+              <div class="crop-curtain crop-curtain-top"></div>
+              <div class="crop-curtain crop-curtain-bottom"></div>
+              <div class="crop-curtain crop-curtain-left"></div>
+              <div class="crop-curtain crop-curtain-right"></div>
+              <div class="crop-box" data-crop-handle="move">
+                <div class="crop-grid" aria-hidden="true">
+                  <span class="crop-grid-v1"></span>
+                  <span class="crop-grid-v2"></span>
+                  <span class="crop-grid-h1"></span>
+                  <span class="crop-grid-h2"></span>
+                </div>
+                <button type="button" class="crop-handle is-nw" data-crop-handle="nw" aria-label="Resize top-left corner"></button>
+                <button type="button" class="crop-handle is-n" data-crop-handle="n" aria-label="Resize top edge"></button>
+                <button type="button" class="crop-handle is-ne" data-crop-handle="ne" aria-label="Resize top-right corner"></button>
+                <button type="button" class="crop-handle is-e" data-crop-handle="e" aria-label="Resize right edge"></button>
+                <button type="button" class="crop-handle is-se" data-crop-handle="se" aria-label="Resize bottom-right corner"></button>
+                <button type="button" class="crop-handle is-s" data-crop-handle="s" aria-label="Resize bottom edge"></button>
+                <button type="button" class="crop-handle is-sw" data-crop-handle="sw" aria-label="Resize bottom-left corner"></button>
+                <button type="button" class="crop-handle is-w" data-crop-handle="w" aria-label="Resize left edge"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `
+    : showing3D
+    ? `
+      <div class="lightbox-3d-area">
+        <div class="turntable-hint-pill">
+          <span class="turntable-spin-glyph" aria-hidden="true">◇</span>
+          <span>Drag to orbit 360° · Scroll to zoom</span>
+        </div>
+        ${stageModeSwitchHtml}
+        <model-viewer
+          id="lb-model-viewer"
+          class="lightbox-model-viewer"
+          src="${esc(model3d.url)}"
+          poster="${esc(item.imageSrc)}"
+          alt="${esc(item.title)} — Interactive 3D sculpture"
+          camera-controls
+          touch-action="pan-y"
+          camera-orbit="0deg 72deg auto"
+          min-camera-orbit="auto auto 35%"
+          field-of-view="28deg"
+          ${state.lightboxModelAutoRotate ? 'auto-rotate' : ''}
+          auto-rotate-delay="1400"
+          rotation-per-second="20deg"
+          shadow-intensity="1.22"
+          shadow-softness="0.82"
+          environment-image="neutral"
+          exposure="1.08"
+          tone-mapping="neutral"
+          interaction-prompt="auto"
+          ar
+          ar-modes="webxr scene-viewer quick-look"
+        ></model-viewer>
+      </div>
+      ${model3dDockHtml}
+    `
+    : `
+      <div class="lightbox-image-area protected-media${isTurntable ? ' is-turntable' : ''}${model3d || backdropDraft || cropPreview ? ' has-mode-switch' : ''}">
+        ${
+          backdropDraft
+            ? `<div class="turntable-hint-pill is-backdrop-preview" aria-live="polite">
+                 <span aria-hidden="true">✦</span>
+                 <span>Previewing <strong>${esc(getStudioBackdropConfig(backdropDraft.backdrop).label)}${
+                   backdropDraft.frame && backdropDraft.frame !== 'none'
+                     ? ` · ${esc(getStudioFrameConfig(backdropDraft.frame).label)}`
+                     : ''
+                 }</strong> (${
+                   backdropDraft.paperProtected
+                     ? 'Paper Protected'
+                     : backdropDraft.mode === 'ai-cutout'
+                     ? 'Smart Cutout'
+                     : 'Paper & Mat'
+                 } · ${esc(getPaperFlatnessConfig(backdropDraft.paperFlatness).shortLabel)}${
+                   backdropDraft.crop ? ' · Cropped' : ''
+                 }) · Unsaved</span>
+               </div>`
+            : cropPreview && safeAngleIdx === 0
+            ? `<div class="turntable-hint-pill is-backdrop-preview" aria-live="polite">
+                 <span aria-hidden="true">✂</span>
+                 <span>Cropped original preview · Straighten &amp; Edge Trim apply inside crop</span>
+               </div>`
+            : isTurntable
+            ? `<div class="turntable-hint-pill" aria-live="polite">
+                 <span class="turntable-spin-glyph" aria-hidden="true">↻</span>
+                 <span>Drag to rotate · <strong id="lb-angle-readout">${safeAngleIdx + 1} / ${frames.length} · ${activeDeg}°</strong></span>
+               </div>`
+            : ''
+        }
+        ${stageModeSwitchHtml}
+        <div class="lightbox-frame-mount">
+          <img id="lb-stage-img" ${backdropDraft ? 'class="studio-plate-img"' : studioImgAttrs(item, activeStudio, stageImgAspect ? { aspectRatio: stageImgAspect } : null)} src="${esc(stageImageSrc)}" alt="${esc(item.title)}" draggable="false" />
+        </div>
+        <span class="img-protect-shield" aria-hidden="true"></span>
+      </div>
+      ${turntableDockHtml}
+    `;
 
   const stageHtml = `
     <div class="lightbox-stage">
-      <div class="lightbox-image-area protected-media">
-        <img src="${esc(item.imageSrc)}" alt="${esc(item.title)}" draggable="false" />
-        <span class="img-protect-shield" aria-hidden="true"></span>
-      </div>
-      <div class="lightbox-stage-bar">
-        <span>${pos >= 0 ? `PLATE ${pos + 1} / ${list.length}` : esc(item.call.full)}</span>
-        <div style="display:flex;gap:0.4rem;align-items:center;">
-          <button class="btn btn-sm" type="button" data-lb-nav="-1" ${list.length < 2 ? 'disabled' : ''}>← Prev</button>
-          <button class="btn btn-sm" type="button" data-lb-nav="1" ${list.length < 2 ? 'disabled' : ''}>Next →</button>
-          <button class="btn btn-ghost btn-sm lb-mobile-close" type="button" data-lb-close aria-label="Close lightbox">✕</button>
+      ${stageMainHtml}
+      ${
+        showingCrop
+          ? `
+        <div class="lightbox-stage-bar is-cropping-bar">
+          <span>CROP ORIGINAL PHOTO</span>
+          <div class="crop-stage-actions">
+            <button class="btn btn-sm" type="button" data-lb-crop-reset>Reset Full</button>
+            <button class="btn btn-sm" type="button" data-lb-cancel-crop>Cancel</button>
+            <button class="btn btn-primary btn-sm" type="button" data-lb-apply-crop>✓ Apply Crop</button>
+          </div>
         </div>
-      </div>
+      `
+          : `
+        <div class="lightbox-stage-bar">
+          <span>${pos >= 0 ? `PLATE ${pos + 1} / ${list.length}` : esc(item.call.full)}${model3d ? ' · 3D MODEL' : frames.length > 1 ? ` · 3D (${frames.length} ANGLES)` : ''}</span>
+          <div style="display:flex;gap:0.4rem;align-items:center;">
+            <button class="btn btn-sm" type="button" data-lb-nav="-1" ${list.length < 2 ? 'disabled' : ''}>← Prev</button>
+            <button class="btn btn-sm" type="button" data-lb-nav="1" ${list.length < 2 ? 'disabled' : ''}>Next →</button>
+            <button class="btn btn-ghost btn-sm lb-mobile-close" type="button" data-lb-close aria-label="Close lightbox">✕</button>
+          </div>
+        </div>
+      `
+      }
     </div>
   `;
 
   if (state.lightboxEditing && isCurator) {
+    if (!state.lightboxStudioDraft) {
+      state.lightboxStudioDraft = normalizeStudioSettings(item.metadata?.studio);
+    }
+    const sd = state.lightboxStudioDraft;
+    const extraAngles = Array.isArray(item.metadata?.angles) ? item.metadata.angles : [];
     const customPriceDisplay =
       item.metadata?.customPrice != null && item.metadata?.customPrice !== '' && Number.isFinite(Number(item.metadata.customPrice))
         ? Math.round(Number(item.metadata.customPrice)).toLocaleString('en-US')
         : '';
     const defaultPricePlain = Math.round(Number(acq?.defaultPrice || 5000)).toLocaleString('en-US');
     const customSoldVal = item.metadata?.customSold === true ? 'sold' : item.metadata?.customSold === false ? 'available' : 'auto';
+    const selected3dPreset = getGen3dPreset(state.lightboxGen3dQuality);
+    const usedAnglesCount = Math.min(frames.length, selected3dPreset.maxAngles);
+    const activeBackdropId = backdropDraft?.backdrop || state.lightboxBackdropChoice || item.metadata?.studio?.backdrop || state.backdropPrefs.backdrop || 'gallery';
+    const activeFlatnessId = backdropDraft?.paperFlatness || state.lightboxPaperFlatness || item.metadata?.studio?.paperFlatness || state.backdropPrefs.paperFlatness || 'natural';
+    const activeSensitivityId = backdropDraft?.cutoutSensitivity || state.lightboxCutoutSensitivity || item.metadata?.studio?.cutoutSensitivity || state.backdropPrefs.cutoutSensitivity || 'high';
+    const activeFrameId = backdropDraft?.frame || state.lightboxFrameChoice || item.metadata?.studio?.frame || state.backdropPrefs.frame || 'none';
+    const draftActiveMode = backdropDraft ? backdropDraft.requestedMode || backdropDraft.mode : null;
+    const savedOrigAvailable = hasSavedOriginalPhoto(item);
+    const sqlBucketSnippet =
+      state.lightboxGen3dErrorCode === 'BUCKET_SIZE_LIMIT'
+        ? `update storage.buckets set file_size_limit = 104857600, allowed_mime_types = array['image/jpeg','image/png','image/webp','image/gif','model/gltf-binary','application/octet-stream'] where id = 'artworks';`
+        : `update storage.buckets set file_size_limit = 52428800, allowed_mime_types = array['image/jpeg','image/png','image/webp','image/gif','model/gltf-binary','application/octet-stream'] where id = 'artworks';`;
+
     panel.innerHTML = `
       ${stageHtml}
       <div class="lightbox-side">
@@ -2546,6 +4427,318 @@ function renderLightbox() {
           <div class="field">
             <label>Title</label>
             <input class="input" name="title" value="${esc(item.title)}" required />
+          </div>
+
+          <div class="edit-backdrop-box">
+            <div class="edit-acquisition-head">
+              <span class="mono edit-acquisition-label">UNIFORM STUDIO BACKDROP &amp; FRAMING</span>
+              <div class="edit-head-actions">
+                <button
+                  type="button"
+                  class="editorial-link edit-reset-acq"
+                  data-lb-start-crop
+                  ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
+                >${sd.crop ? '✂ Edit Crop' : '✂ Crop Original'}</button>
+                ${
+                  savedOrigAvailable && !backdropDraft
+                    ? `<button type="button" class="editorial-link edit-reset-acq" data-lb-restore-original ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}>Restore Original</button>`
+                    : ''
+                }
+              </div>
+            </div>
+            <div class="backdrop-swatch-strip" role="radiogroup" aria-label="Choose uniform studio backdrop">
+              ${STUDIO_BACKDROPS.map(
+                (b) => `
+                <button
+                  type="button"
+                  class="backdrop-swatch-pill ${activeBackdropId === b.id ? 'is-active' : ''}"
+                  data-lb-backdrop-swatch="${esc(b.id)}"
+                  role="radio"
+                  aria-checked="${activeBackdropId === b.id ? 'true' : 'false'}"
+                  title="${esc(b.desc)}"
+                  ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
+                >
+                  <span class="backdrop-swatch-dot" style="background:linear-gradient(180deg, ${esc(b.top)}, ${esc(b.bottom)});"></span>
+                  <span>${esc(b.shortLabel)}</span>
+                </button>
+              `
+              ).join('')}
+            </div>
+            ${renderFrameSwatchStrip({
+              activeId: activeFrameId,
+              attrName: 'data-lb-frame',
+              disabled: state.lightboxBackdropBusy || state.lightboxBakeBusy,
+            })}
+            <div class="edit-studio-bake-row">
+              <button
+                type="button"
+                class="studio-action-pill ${draftActiveMode ? (draftActiveMode === 'ai-cutout' ? 'is-active' : '') : 'is-highlight'}"
+                data-lb-apply-backdrop="ai-cutout"
+                ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
+                title="Removes white/cluttered backgrounds cleanly — tuned for white paper on white backgrounds"
+              >✦ Smart Cutout</button>
+              <button
+                type="button"
+                class="studio-action-pill ${draftActiveMode === 'museum-mat' ? 'is-active' : ''}"
+                data-lb-apply-backdrop="museum-mat"
+                ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
+                title="Keeps the full textured paper sheet 100% intact, evens lighting & mounts evenly on the uniform backdrop"
+              >▢ Paper &amp; Mat</button>
+            </div>
+            <div class="backdrop-flatness-row" role="radiogroup" aria-label="AI cutout edge sensitivity">
+              <span class="mono backdrop-flatness-label">AI EDGE</span>
+              <div class="backdrop-mode-toggle">
+                ${STUDIO_CUTOUT_SENSITIVITY.map(
+                  (cs) => `
+                  <button
+                    type="button"
+                    class="backdrop-mode-pill ${activeSensitivityId === cs.id ? 'is-active' : ''}"
+                    data-lb-cutout-sensitivity="${esc(cs.id)}"
+                    role="radio"
+                    aria-checked="${activeSensitivityId === cs.id ? 'true' : 'false'}"
+                    title="${esc(cs.desc)}"
+                    ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
+                  >${esc(cs.shortLabel)}</button>
+                `
+                ).join('')}
+              </div>
+            </div>
+            <div class="backdrop-flatness-row" role="radiogroup" aria-label="Paper lighting flatness and texture">
+              <span class="mono backdrop-flatness-label">PAPER LIGHT</span>
+              <div class="backdrop-mode-toggle">
+                ${STUDIO_PAPER_FLATNESS.map(
+                  (f) => `
+                  <button
+                    type="button"
+                    class="backdrop-mode-pill ${activeFlatnessId === f.id ? 'is-active' : ''}"
+                    data-lb-paper-flatness="${esc(f.id)}"
+                    role="radio"
+                    aria-checked="${activeFlatnessId === f.id ? 'true' : 'false'}"
+                    title="${esc(f.desc)}"
+                    ${state.lightboxBackdropBusy || state.lightboxBakeBusy ? 'disabled' : ''}
+                  >${esc(f.shortLabel)}</button>
+                `
+                ).join('')}
+              </div>
+            </div>
+            ${
+              state.lightboxBackdropBusy && state.lightboxBackdropStatus
+                ? `<div class="model3d-progress-bar">
+                     <span class="model3d-spinner" aria-hidden="true"></span>
+                     <span>${esc(state.lightboxBackdropStatus)}</span>
+                   </div>`
+                : ''
+            }
+            ${
+              backdropDraft?.paperProtected && backdropDraft.protectionNote
+                ? `<div class="backdrop-note-chip is-info">✓ ${esc(backdropDraft.protectionNote)}</div>`
+                : ''
+            }
+            ${
+              backdropDraft
+                ? `<div class="backdrop-preview-confirm">
+                     <button type="button" class="studio-action-pill is-highlight" data-lb-save-backdrop ${state.lightboxBakeBusy ? 'disabled' : ''}>
+                       ${state.lightboxBakeBusy ? 'Saving…' : '✓ Save Studio Backdrop'}
+                     </button>
+                     <button type="button" class="studio-action-pill" data-lb-cancel-backdrop ${state.lightboxBakeBusy ? 'disabled' : ''}>
+                       Cancel
+                     </button>
+                   </div>`
+                : `<p class="edit-acquisition-hint">
+                     Run <strong>Smart Cutout</strong> or <strong>Paper &amp; Mat</strong>, then tap any backdrop, matte, border, or frame to preview live — original photo stays safely backed up.
+                   </p>`
+            }
+          </div>
+
+          <div class="edit-model3d-box">
+            <div class="edit-acquisition-head">
+              <span class="mono edit-acquisition-label">INTERACTIVE 3D MODEL (.GLB)</span>
+              ${
+                model3d
+                  ? `<button type="button" class="editorial-link edit-reset-acq" style="color:var(--danger);" data-lb-remove-3d>Remove 3D</button>`
+                  : ''
+              }
+            </div>
+            ${
+              model3d
+                ? `<div class="model3d-status-row">
+                     <span class="source-badge is-high">◇ ${esc(model3dEngineLabel)}</span>
+                     <span class="mono" style="font-size:0.68rem;color:var(--ink-muted);">
+                       ${esc(model3d.fileName)}${model3d.fileSize ? ` · ${esc(formatFileSize(model3d.fileSize))}` : ''}
+                     </span>
+                   </div>`
+                : ''
+            }
+            <div class="model3d-preset-grid" role="radiogroup" aria-label="3D mesh fidelity engine">
+              ${GEN3D_QUALITY_PRESETS.map(
+                (p) => `
+                <button
+                  type="button"
+                  class="model3d-preset-btn ${p.id === selected3dPreset.id ? 'is-active' : ''}"
+                  data-lb-3d-quality="${esc(p.id)}"
+                  role="radio"
+                  aria-checked="${p.id === selected3dPreset.id ? 'true' : 'false'}"
+                  ${state.lightboxGen3dBusy || state.lightboxGlbBusy ? 'disabled' : ''}
+                >
+                  <span class="model3d-preset-top">
+                    <strong>${esc(p.label)}</strong>
+                    <span class="model3d-preset-tag">${esc(p.badge)}</span>
+                  </span>
+                  <span class="mono model3d-preset-spec">${esc(p.spec)}</span>
+                </button>
+              `
+              ).join('')}
+            </div>
+            <div class="edit-studio-bake-row">
+              <button
+                type="button"
+                class="studio-action-pill is-highlight"
+                data-lb-generate-3d
+                ${state.lightboxGen3dBusy || state.lightboxGlbBusy ? 'disabled' : ''}
+              >
+                ${
+                  state.lightboxGen3dBusy
+                    ? `Generating (${esc(selected3dPreset.label)})…`
+                    : model3d
+                    ? `✦ Regenerate · ${esc(selected3dPreset.label)} (${usedAnglesCount} ${usedAnglesCount === 1 ? 'photo' : 'angles'})`
+                    : `✦ Generate · ${esc(selected3dPreset.label)} (${usedAnglesCount} ${usedAnglesCount === 1 ? 'photo' : 'angles'})`
+                }
+              </button>
+              <label class="studio-action-pill is-file-trigger ${state.lightboxGlbBusy ? 'is-busy' : ''}" title="Upload a .glb 3D scan from iPhone Scaniverse or Polycam">
+                ${state.lightboxGlbBusy ? 'Uploading .glb…' : '↑ Upload .glb Scan'}
+                <input type="file" class="sr-only" accept=".glb,model/gltf-binary" data-lb-upload-glb ${state.lightboxGlbBusy || state.lightboxGen3dBusy ? 'disabled' : ''} />
+              </label>
+            </div>
+            ${
+              state.lightboxGen3dBusy && state.lightboxGen3dProgress
+                ? `<div class="model3d-progress-bar">
+                     <span class="model3d-spinner" aria-hidden="true"></span>
+                     <span>${esc(state.lightboxGen3dProgress)}</span>
+                   </div>`
+                : ''
+            }
+            ${
+              state.lightboxGen3dError
+                ? `<div class="model3d-error-note">
+                     <div>${esc(state.lightboxGen3dError)}</div>
+                     ${
+                       state.lightboxGen3dErrorCode === 'BUCKET_MIME_BLOCKED' ||
+                       state.lightboxGen3dErrorCode === 'BUCKET_SIZE_LIMIT'
+                         ? `<code class="model3d-sql-code">${esc(sqlBucketSnippet)}</code>`
+                         : ''
+                     }
+                   </div>`
+                : `<p class="edit-acquisition-hint">
+                     ${esc(selected3dPreset.hint)} Or upload an exact LiDAR scan (.glb) from iPhone Scaniverse / Polycam.
+                   </p>`
+            }
+          </div>
+
+          <div class="edit-angles-box">
+            <div class="edit-acquisition-head">
+              <span class="mono edit-acquisition-label">3D TURNTABLE ANGLES (${frames.length})</span>
+              <label class="studio-action-pill is-file-trigger ${state.lightboxAnglesBusy ? 'is-busy' : ''}">
+                ${state.lightboxAnglesBusy ? 'Uploading…' : '+ Add Angles'}
+                <input type="file" class="sr-only" multiple accept="image/*,.heic,.heif" data-lb-add-angles ${state.lightboxAnglesBusy ? 'disabled' : ''} />
+              </label>
+            </div>
+            ${
+              extraAngles.length
+                ? `
+              <div class="angle-filmstrip">
+                <div class="angle-chip is-cover">
+                  <img src="${esc(item.thumbSrc || item.imageSrc)}" alt="Cover angle" />
+                  <span class="angle-chip-num">1</span>
+                </div>
+                ${extraAngles
+                  .map(
+                    (a, aIdx) => `
+                  <div class="angle-chip">
+                    <img src="${esc(a.thumbSrc || a.imageSrc)}" alt="Angle ${aIdx + 2}" />
+                    <span class="angle-chip-num">${aIdx + 2}</span>
+                    <div class="angle-chip-ctrls">
+                      ${aIdx > 0 ? `<button type="button" data-lb-move-angle="${aIdx}" data-dir="-1" title="Move earlier">‹</button>` : ''}
+                      ${aIdx < extraAngles.length - 1 ? `<button type="button" data-lb-move-angle="${aIdx}" data-dir="1" title="Move later">›</button>` : ''}
+                      <button type="button" data-lb-del-angle="${aIdx}" title="Remove angle">✕</button>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            `
+                : `<p class="edit-acquisition-hint">Upload extra photos walked around a 3D piece to power multi-view 3D generation and 360° photo rotation.</p>`
+            }
+          </div>
+
+          <div class="edit-studio-box">
+            <div class="edit-acquisition-head">
+              <span class="mono edit-acquisition-label">STUDIO POLISH &amp; FRAMING</span>
+              ${
+                hasCustomStudioSettings(sd)
+                  ? `<button type="button" class="editorial-link edit-reset-acq" data-lb-reset-studio>Reset grade</button>`
+                  : ''
+              }
+            </div>
+            <div class="studio-preset-strip">
+              ${STUDIO_PRESETS.map(
+                (p) => `
+                <button
+                  type="button"
+                  class="studio-preset-pill ${sd.preset === p.id ? 'is-active' : ''}"
+                  data-lb-studio-preset="${esc(p.id)}"
+                  title="${esc(p.desc)}"
+                >${esc(p.label)}</button>
+              `
+              ).join('')}
+            </div>
+            <div class="edit-studio-crop-row">
+              <button
+                type="button"
+                class="studio-action-pill ${state.lightboxCropping || sd.crop ? 'is-active' : ''}"
+                data-lb-start-crop
+                ${state.lightboxBakeBusy || state.lightboxBackdropBusy ? 'disabled' : ''}
+                title="Crop directly on the untouched original photo before straightening or edge trimming"
+              >
+                ${state.lightboxCropping ? '✂ Cropping Original…' : sd.crop ? '✂ Edit Original Crop' : '✂ Crop Original'}
+              </button>
+              ${
+                sd.crop
+                  ? `<button type="button" class="studio-action-pill" data-lb-clear-crop ${state.lightboxBakeBusy || state.lightboxBackdropBusy ? 'disabled' : ''}>Clear Crop</button>`
+                  : ''
+              }
+            </div>
+            ${
+              sd.crop
+                ? `<div class="backdrop-note-chip is-info">✓ Cropped to ${Math.round(sd.crop.w * 100)}% × ${Math.round(sd.crop.h * 100)}% of original — Straighten &amp; Edge Trim apply within this crop.</div>`
+                : ''
+            }
+            <div class="studio-sliders-grid">
+              <label class="studio-slider-field">
+                <span>Exposure <strong id="lb-sv-exposure">${sd.exposure >= 0 ? `+${sd.exposure}` : sd.exposure}%</strong></span>
+                <input type="range" min="-20" max="25" step="1" value="${sd.exposure}" data-lb-studio-slider="exposure" />
+              </label>
+              <label class="studio-slider-field">
+                <span>Contrast <strong id="lb-sv-contrast">${sd.contrast >= 0 ? `+${sd.contrast}` : sd.contrast}%</strong></span>
+                <input type="range" min="-15" max="30" step="1" value="${sd.contrast}" data-lb-studio-slider="contrast" />
+              </label>
+              <label class="studio-slider-field">
+                <span>Straighten <strong id="lb-sv-tilt">${sd.tilt > 0 ? `+${sd.tilt}` : sd.tilt}°</strong></span>
+                <input type="range" min="-8" max="8" step="0.5" value="${sd.tilt}" data-lb-studio-slider="tilt" />
+              </label>
+              <label class="studio-slider-field">
+                <span>Edge Trim <strong id="lb-sv-trim">${sd.trim}%</strong></span>
+                <input type="range" min="0" max="20" step="1" value="${sd.trim}" data-lb-studio-slider="trim" />
+              </label>
+            </div>
+            <div class="edit-studio-bake-row">
+              <button type="button" class="studio-action-pill is-highlight" data-lb-bake-studio ${state.lightboxBakeBusy ? 'disabled' : ''}>
+                ${state.lightboxBakeBusy ? 'Polishing photo…' : '✦ Auto White-Balance & Bake'}
+              </button>
+              <button type="button" class="studio-action-pill" data-lb-rotate-90 ${state.lightboxBakeBusy ? 'disabled' : ''}>
+                ↻ Rotate 90°
+              </button>
+            </div>
           </div>
 
           <div class="edit-acquisition-box">
@@ -2630,6 +4823,26 @@ function renderLightbox() {
         </form>
       </div>
     `;
+    if (showingCrop && state.lightboxCropRect) {
+      updateCropOverlayDom(state.lightboxCropRect);
+      const cropImg = document.getElementById('lb-crop-img');
+      if (cropImg && !cropImg.complete) {
+        cropImg.addEventListener(
+          'load',
+          () => {
+            if (state.lightboxCropping && state.lightboxCropRect) {
+              updateCropOverlayDom(state.lightboxCropRect);
+            }
+          },
+          { once: true }
+        );
+      }
+    } else if (state.lightboxStudioDraft) {
+      const stageImg = document.getElementById('lb-stage-img');
+      if (stageImg && !stageImg.complete) {
+        stageImg.addEventListener('load', () => applyLiveStudioPreviewToLightbox(), { once: true });
+      }
+    }
     return;
   }
 
@@ -3138,39 +5351,121 @@ async function loadData() {
 }
 
 function bindEvents() {
-  document.getElementById('brand-home-btn').addEventListener('click', () => {
+  const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+  const sidebarOpenBtn = document.getElementById('sidebar-open-btn');
+  const sidebarCollapseBtn = document.getElementById('sidebar-collapse-btn');
+
+  const closeMobileSidebar = () => {
+    document.body.classList.remove('is-sidebar-mobile-open');
+    sidebarBackdrop?.setAttribute('aria-hidden', 'true');
+    if (window.innerWidth < 960) sidebarOpenBtn?.setAttribute('aria-expanded', 'false');
+  };
+
+  const syncSidebarAria = () => {
+    const isDesktop = window.innerWidth >= 960;
+    const isExpanded = isDesktop
+      ? !document.body.classList.contains('is-sidebar-collapsed')
+      : document.body.classList.contains('is-sidebar-mobile-open');
+    sidebarOpenBtn?.setAttribute('aria-expanded', String(isExpanded));
+  };
+
+  if (localStorage.getItem('archive_sidebar_collapsed') === '1') {
+    document.body.classList.add('is-sidebar-collapsed');
+  }
+  syncSidebarAria();
+
+  sidebarCollapseBtn?.addEventListener('click', () => {
+    if (window.innerWidth >= 960) {
+      document.body.classList.add('is-sidebar-collapsed');
+      localStorage.setItem('archive_sidebar_collapsed', '1');
+      syncSidebarAria();
+      if (state.view === 'exhibition') renderApp();
+    } else {
+      closeMobileSidebar();
+    }
+  });
+
+  sidebarOpenBtn?.addEventListener('click', () => {
+    if (window.innerWidth >= 960) {
+      document.body.classList.remove('is-sidebar-collapsed');
+      localStorage.setItem('archive_sidebar_collapsed', '0');
+      syncSidebarAria();
+      if (state.view === 'exhibition') renderApp();
+    } else {
+      const opening = !document.body.classList.contains('is-sidebar-mobile-open');
+      document.body.classList.toggle('is-sidebar-mobile-open', opening);
+      sidebarBackdrop?.setAttribute('aria-hidden', String(!opening));
+      syncSidebarAria();
+    }
+  });
+
+  sidebarBackdrop?.addEventListener('click', closeMobileSidebar);
+
+  const goHome = () => {
     state.view = 'exhibition';
+    closeMobileSidebar();
     window.scrollTo({ top: 0, behavior: 'instant' });
     renderApp();
-  });
+  };
+  document.getElementById('brand-home-btn').addEventListener('click', goHome);
+  document.getElementById('topbar-home-btn')?.addEventListener('click', goHome);
 
   document.querySelectorAll('.nav-link').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.view = btn.dataset.view;
+      closeMobileSidebar();
       window.scrollTo({ top: 0, behavior: 'instant' });
       renderApp();
     });
   });
 
-  document.getElementById('share-archive-btn').addEventListener('click', () => {
-    copyText(plateShareUrl(null), `Copied link to The ${state.profile.childName} Archive.`);
+  document.querySelectorAll('[data-sidebar-layout]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.view = 'exhibition';
+      state.exhibitionLayout = btn.dataset.sidebarLayout;
+      closeMobileSidebar();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      renderApp();
+    });
   });
 
-  const savedTheme = localStorage.getItem('archive_theme_v2');
-  if (savedTheme === 'light') document.documentElement.setAttribute('data-theme', 'light');
+  document.getElementById('sidebar-status-pill')?.addEventListener('click', () => {
+    state.view = 'exhibition';
+    state.exhibitionLayout = 'canvas';
+    closeMobileSidebar();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    renderApp();
+  });
+
+  const shareArchive = () => {
+    copyText(plateShareUrl(null), `Copied link to The ${state.profile.childName} Archive.`);
+    closeMobileSidebar();
+  };
+  document.getElementById('share-archive-btn').addEventListener('click', shareArchive);
+  document.getElementById('topbar-share-btn')?.addEventListener('click', shareArchive);
+  document.getElementById('topbar-deposit-btn')?.addEventListener('click', () => openDepositDrawer('files'));
+
+  const applyTheme = (mode) => {
+    const isDark = mode === 'dark';
+    if (isDark) document.documentElement.setAttribute('data-theme', 'dark');
+    else document.documentElement.removeAttribute('data-theme');
+    localStorage.setItem('archive_theme_v3', isDark ? 'dark' : 'light');
+    document.getElementById('theme-day-btn')?.classList.toggle('is-active', !isDark);
+    document.getElementById('theme-night-btn')?.classList.toggle('is-active', isDark);
+  };
+
+  applyTheme(localStorage.getItem('archive_theme_v3') === 'dark' ? 'dark' : 'light');
   document.getElementById('theme-toggle-btn').addEventListener('click', () => {
-    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-    if (isLight) {
-      document.documentElement.removeAttribute('data-theme');
-      localStorage.setItem('archive_theme_v2', 'dark');
-    } else {
-      document.documentElement.setAttribute('data-theme', 'light');
-      localStorage.setItem('archive_theme_v2', 'light');
-    }
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    applyTheme(isDark ? 'light' : 'dark');
+  });
+  document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => applyTheme(btn.dataset.setTheme));
   });
 
   // Curator auth entry & sign-out
   const handleSignOut = async () => {
+    closeMobileSidebar();
     await signOutCurator();
     closeDepositDrawer();
     closeSettingsDrawer();
@@ -3183,6 +5478,10 @@ function bindEvents() {
     showToast('Signed out of Curator Mode.');
   };
   document.getElementById('sign-out-btn').addEventListener('click', handleSignOut);
+  document.getElementById('sidebar-curator-btn')?.addEventListener('click', () => {
+    closeMobileSidebar();
+    openAuthModal();
+  });
   document.getElementById('footer-curator-btn').addEventListener('click', () => {
     if (state.auth.isCurator) handleSignOut();
     else openAuthModal();
@@ -3348,6 +5647,51 @@ function bindEvents() {
   });
 
   const appView = document.getElementById('app-view');
+
+  // Disambiguate dragging to orbit a live 3D card (>6px) from clicking it to open the Lightbox
+  let card3dPointer = null;
+  let card3dDraggedUntil = 0;
+
+  appView.addEventListener(
+    'pointerdown',
+    (e) => {
+      const viewer = e.target?.closest?.('model-viewer.card-model-viewer');
+      if (!viewer) {
+        card3dPointer = null;
+        return;
+      }
+      card3dPointer = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        dragged: false,
+      };
+    },
+    { capture: true, passive: true }
+  );
+
+  window.addEventListener(
+    'pointermove',
+    (e) => {
+      if (!card3dPointer || e.pointerId !== card3dPointer.pointerId) return;
+      if (!card3dPointer.dragged && Math.hypot(e.clientX - card3dPointer.startX, e.clientY - card3dPointer.startY) > 6) {
+        card3dPointer.dragged = true;
+        card3dDraggedUntil = Date.now() + 450;
+      }
+    },
+    { capture: true, passive: true }
+  );
+
+  const finishCard3dPointer = (e) => {
+    if (!card3dPointer || e.pointerId !== card3dPointer.pointerId) return;
+    if (card3dPointer.dragged) {
+      card3dDraggedUntil = Date.now() + 450;
+    }
+    card3dPointer = null;
+  };
+  window.addEventListener('pointerup', finishCard3dPointer, { capture: true, passive: true });
+  window.addEventListener('pointercancel', finishCard3dPointer, { capture: true, passive: true });
+
   appView.addEventListener('click', async (e) => {
     if (e.target.closest('#retry-load-btn')) return loadData();
     if (e.target.closest('#empty-curator-btn')) return openAuthModal();
@@ -3386,7 +5730,12 @@ function bindEvents() {
     if (editBtn) return openLightbox(editBtn.dataset.openEdit, true);
 
     const lbTrigger = e.target.closest('[data-open-lightbox]');
-    if (lbTrigger) return openLightbox(lbTrigger.dataset.openLightbox, false);
+    if (lbTrigger) {
+      if (lbTrigger.classList.contains('is-3d-plate') && Date.now() < card3dDraggedUntil) {
+        return;
+      }
+      return openLightbox(lbTrigger.dataset.openLightbox, false);
+    }
 
     const layoutBtn = e.target.closest('[data-exhibition-layout]');
     if (layoutBtn) {
@@ -3424,8 +5773,15 @@ function bindEvents() {
       return;
     }
 
-    const shelfGroupBtn = e.target.closest('[data-shelf-group]');
-    if (shelfGroupBtn) { state.shelvesGroupBy = shelfGroupBtn.dataset.shelfGroup; renderApp(); return; }
+    const yearsOrderBtn = e.target.closest('[data-years-order]');
+    if (yearsOrderBtn) { state.yearsOrder = yearsOrderBtn.dataset.yearsOrder; renderApp(); return; }
+
+    const jumpAgeSecBtn = e.target.closest('[data-jump-age-section]');
+    if (jumpAgeSecBtn) {
+      const target = document.getElementById(`years-age-${jumpAgeSecBtn.dataset.jumpAgeSection}`);
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
 
     if (e.target.closest('#open-taxonomy-editor-btn') || e.target.closest('[data-open-tax-tab]')) {
       return openSettingsDrawer('taxonomy');
@@ -3489,6 +5845,8 @@ function bindEvents() {
     const item = getIndexedArtworks().find((x) => x.id === row.dataset.previewId);
     if (!item) return;
     previewImg.src = item.thumbSrc || item.imageSrc;
+    const st = getStudioImageStyle(item.metadata?.studio);
+    previewImg.style.filter = st.filter === 'none' ? '' : st.filter;
     previewCall.textContent = item.call.full;
     previewAge.textContent = item.age.short;
     previewCard.classList.add('is-visible');
@@ -3556,8 +5914,101 @@ function bindEvents() {
   dropzone.addEventListener('drop', (e) => { e.preventDefault(); dropzone.classList.remove('is-dragover'); handleIncomingFiles(e.dataTransfer.files); });
 
   document.getElementById('run-exif-sample-btn').addEventListener('click', (e) => { e.stopPropagation(); runSampleExifTest(); });
-  document.getElementById('clear-queue-btn').addEventListener('click', () => { state.intakeQueue = []; renderIntakeQueue(); });
+  document.getElementById('clear-queue-btn').addEventListener('click', () => {
+    state.intakeQueue = [];
+    renderDepositBackdropBar();
+    renderIntakeQueue();
+  });
   document.getElementById('commit-intake-btn').addEventListener('click', commitIntakeQueue);
+
+  const depositBackdropMount = document.getElementById('deposit-backdrop-bar');
+  if (depositBackdropMount) {
+    depositBackdropMount.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-deposit-toggle-auto-backdrop]')) {
+        state.backdropPrefs = {
+          ...state.backdropPrefs,
+          autoApply: !state.backdropPrefs.autoApply,
+        };
+        saveBackdropPrefs(state.backdropPrefs);
+        renderDepositBackdropBar();
+        return;
+      }
+
+      const swatchBtn = e.target.closest('[data-deposit-backdrop]');
+      if (swatchBtn) {
+        const nextBackdrop = swatchBtn.getAttribute('data-deposit-backdrop');
+        if (!nextBackdrop || state.intakeQueue.some((q) => q.studioBusy)) return;
+        state.backdropPrefs = { ...state.backdropPrefs, backdrop: nextBackdrop };
+        saveBackdropPrefs(state.backdropPrefs);
+        renderDepositBackdropBar();
+        // Instantly update all queued items that already have a studio backdrop active (uses cached cutout!)
+        await applyStudioBackdropToAllQueued({ backdrop: nextBackdrop, forceAll: false });
+        return;
+      }
+
+      const modeBtn = e.target.closest('[data-deposit-backdrop-mode]');
+      if (modeBtn) {
+        const nextMode = modeBtn.getAttribute('data-deposit-backdrop-mode');
+        if (!nextMode || state.intakeQueue.some((q) => q.studioBusy)) return;
+        state.backdropPrefs = { ...state.backdropPrefs, mode: nextMode };
+        saveBackdropPrefs(state.backdropPrefs);
+        renderDepositBackdropBar();
+        return;
+      }
+
+      const sensBtn = e.target.closest('[data-deposit-cutout-sensitivity]');
+      if (sensBtn) {
+        const nextSens = sensBtn.getAttribute('data-deposit-cutout-sensitivity');
+        if (!nextSens || state.intakeQueue.some((q) => q.studioBusy)) return;
+        state.backdropPrefs = { ...state.backdropPrefs, cutoutSensitivity: nextSens };
+        saveBackdropPrefs(state.backdropPrefs);
+        renderDepositBackdropBar();
+        await applyStudioBackdropToAllQueued({ cutoutSensitivity: nextSens, forceAll: false });
+        return;
+      }
+
+      const flatBtn = e.target.closest('[data-deposit-paper-flatness]');
+      if (flatBtn) {
+        const nextFlat = flatBtn.getAttribute('data-deposit-paper-flatness');
+        if (!nextFlat || state.intakeQueue.some((q) => q.studioBusy)) return;
+        state.backdropPrefs = { ...state.backdropPrefs, paperFlatness: nextFlat };
+        saveBackdropPrefs(state.backdropPrefs);
+        renderDepositBackdropBar();
+        // Instantly update active queued items with the new lighting flatness (uses cached cutout!)
+        await applyStudioBackdropToAllQueued({ paperFlatness: nextFlat, forceAll: false });
+        return;
+      }
+
+      const frameBtn = e.target.closest('[data-deposit-frame]');
+      if (frameBtn) {
+        const nextFrame = frameBtn.getAttribute('data-deposit-frame');
+        if (!nextFrame || state.intakeQueue.some((q) => q.studioBusy)) return;
+        state.backdropPrefs = { ...state.backdropPrefs, frame: nextFrame };
+        saveBackdropPrefs(state.backdropPrefs);
+        renderDepositBackdropBar();
+        // Instantly re-frame active queued items reusing cached cutouts
+        await applyStudioBackdropToAllQueued({ frame: nextFrame, forceAll: false });
+        return;
+      }
+
+      if (e.target.closest('[data-deposit-apply-all-backdrop]')) {
+        if (state.intakeQueue.some((q) => q.studioBusy)) return;
+        await applyStudioBackdropToAllQueued({
+          mode: state.backdropPrefs.mode,
+          backdrop: state.backdropPrefs.backdrop,
+          paperFlatness: state.backdropPrefs.paperFlatness,
+          cutoutSensitivity: state.backdropPrefs.cutoutSensitivity,
+          frame: state.backdropPrefs.frame,
+          forceAll: true,
+        });
+        const cfg = getStudioBackdropConfig(state.backdropPrefs.backdrop);
+        const fCfg = getStudioFrameConfig(state.backdropPrefs.frame);
+        showToast(
+          `Applied ${cfg.label}${fCfg.id !== 'none' ? ` + ${fCfg.label}` : ''} across all queued uploads.`
+        );
+      }
+    });
+  }
 
   const intakeQueueEl = document.getElementById('intake-queue');
   intakeQueueEl.addEventListener('input', (e) => {
@@ -3573,7 +6024,29 @@ function bindEvents() {
       renderIntakeQueue();
     }
   });
-  intakeQueueEl.addEventListener('change', (e) => {
+  intakeQueueEl.addEventListener('change', async (e) => {
+    const addAnglesQid = e.target.dataset.qAddAngles;
+    if (addAnglesQid) {
+      const files = e.target.files;
+      e.target.value = '';
+      if (files?.length) await addAnglesToIntakeItem(addAnglesQid, files);
+      return;
+    }
+    const addGlbQid = e.target.dataset.qAddGlb;
+    if (addGlbQid) {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (file) {
+        const it = state.intakeQueue.find((x) => x.queueId === addGlbQid);
+        if (it) {
+          it.model3dFile = file;
+          if (it.medium === 'Tempera & Acrylic') it.medium = 'Clay & 3D Object';
+          renderIntakeQueue();
+          showToast(`Attached 3D scan "${file.name}".`);
+        }
+      }
+      return;
+    }
     const field = e.target.dataset.qField, qid = e.target.dataset.qid;
     if (!field || !qid) return;
     const item = state.intakeQueue.find((x) => x.queueId === qid);
@@ -3581,7 +6054,112 @@ function bindEvents() {
     item[field] = e.target.value;
     if (field === 'subject' || field === 'date') renderIntakeQueue();
   });
-  intakeQueueEl.addEventListener('click', (e) => {
+  intakeQueueEl.addEventListener('click', async (e) => {
+    if (e.target.closest('#combine-3d-queue-btn')) {
+      combineIntakeQueueInto3D();
+      return;
+    }
+
+    const clearGlbBtn = e.target.closest('[data-q-clear-glb]');
+    if (clearGlbBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === clearGlbBtn.dataset.qClearGlb);
+      if (it) {
+        it.model3dFile = null;
+        renderIntakeQueue();
+      }
+      return;
+    }
+
+    const backdropModeBtn = e.target.closest('[data-q-backdrop-mode]');
+    if (backdropModeBtn) {
+      const qid = backdropModeBtn.getAttribute('data-q-backdrop-mode');
+      const nextMode = backdropModeBtn.getAttribute('data-mode') || 'original';
+      const it = state.intakeQueue.find((x) => x.queueId === qid);
+      if (it && !it.studioBusy) {
+        it.studio = {
+          ...(it.studio || { preset: 'museum', autoPolished: true, rotate90: 0, trim: 0 }),
+          backdropMode: nextMode,
+          backdrop: state.backdropPrefs.backdrop,
+          autoPolished: nextMode === 'original' ? false : true,
+        };
+        await rebuildIntakeVisuals(it);
+      }
+      return;
+    }
+
+    const polishBtn = e.target.closest('[data-q-polish]');
+    if (polishBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === polishBtn.dataset.qPolish);
+      if (it && !it.studioBusy) {
+        it.studio = it.studio || { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0, backdropMode: 'original' };
+        it.studio.autoPolished = !it.studio.autoPolished;
+        await rebuildIntakeVisuals(it);
+      }
+      return;
+    }
+
+    const rotBtn = e.target.closest('[data-q-rotate]');
+    if (rotBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === rotBtn.dataset.qRotate);
+      if (it && !it.studioBusy) {
+        it.studio = it.studio || { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0 };
+        it.studio.rotate90 = ((it.studio.rotate90 || 0) + 90) % 360;
+        await rebuildIntakeVisuals(it);
+      }
+      return;
+    }
+
+    const trimBtn = e.target.closest('[data-q-trim]');
+    if (trimBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === trimBtn.dataset.qTrim);
+      if (it && !it.studioBusy) {
+        it.studio = it.studio || { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0 };
+        const steps = [0, 6, 12];
+        const nextIdx = (steps.indexOf(it.studio.trim || 0) + 1) % steps.length;
+        it.studio.trim = steps[nextIdx];
+        await rebuildIntakeVisuals(it);
+      }
+      return;
+    }
+
+    const presetBtn = e.target.closest('[data-q-preset]');
+    if (presetBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === presetBtn.dataset.qPreset);
+      if (it) {
+        it.studio = it.studio || { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0 };
+        it.studio.preset = presetBtn.dataset.presetId || 'museum';
+        renderIntakeQueue();
+      }
+      return;
+    }
+
+    const moveAngBtn = e.target.closest('[data-q-move-angle]');
+    if (moveAngBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === moveAngBtn.dataset.qMoveAngle);
+      const idx = Number(moveAngBtn.dataset.angleIdx);
+      const dir = Number(moveAngBtn.dataset.dir);
+      if (it && Array.isArray(it.angles)) {
+        const nextIdx = idx + dir;
+        if (nextIdx >= 0 && nextIdx < it.angles.length) {
+          const [moved] = it.angles.splice(idx, 1);
+          it.angles.splice(nextIdx, 0, moved);
+          renderIntakeQueue();
+        }
+      }
+      return;
+    }
+
+    const delAngBtn = e.target.closest('[data-q-del-angle]');
+    if (delAngBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === delAngBtn.dataset.qDelAngle);
+      const idx = Number(delAngBtn.dataset.angleIdx);
+      if (it && Array.isArray(it.angles)) {
+        it.angles.splice(idx, 1);
+        renderIntakeQueue();
+      }
+      return;
+    }
+
     const rem = e.target.closest('[data-remove-queue]');
     if (rem) { state.intakeQueue = state.intakeQueue.filter((x) => x.queueId !== rem.dataset.removeQueue); renderIntakeQueue(); return; }
     const rawBtn = e.target.closest('[data-toggle-raw]');
@@ -3776,12 +6354,712 @@ function bindEvents() {
     showToast('Restored sample artworks.');
   });
 
-  // Lightbox events
+  // Lightbox events (incl. interactive original-photo crop, 360° turntable drag/swipe + live Studio Polish)
   const lbOverlay = document.getElementById('lightbox-overlay');
+
+  let cropDrag = null;
+  let ttDrag = null;
+  lbOverlay.addEventListener('pointerdown', (e) => {
+    const cropHandleEl = e.target.closest('[data-crop-handle]');
+    if (cropHandleEl && state.lightboxCropping && state.lightboxCropRect && e.button <= 0) {
+      const overlay = document.getElementById('lb-crop-overlay');
+      const cropImg = document.getElementById('lb-crop-img');
+      const bounds = (cropImg || overlay)?.getBoundingClientRect();
+      if (!overlay || !bounds || bounds.width < 10 || bounds.height < 10) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const handle = cropHandleEl.getAttribute('data-crop-handle') || 'move';
+      cropDrag = {
+        overlay,
+        pointerId: e.pointerId,
+        handle,
+        startX: e.clientX,
+        startY: e.clientY,
+        boxW: bounds.width,
+        boxH: bounds.height,
+        startRect: { ...state.lightboxCropRect },
+      };
+      overlay.classList.add('is-dragging');
+      lbOverlay.classList.add('is-crop-dragging');
+      try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+      try { overlay.setPointerCapture(e.pointerId); } catch {}
+      return;
+    }
+
+    const area = e.target.closest('.lightbox-image-area.is-turntable');
+    if (!area || e.button > 0) return;
+    const item = getIndexedArtworks().find((x) => x.id === state.lightboxId);
+    const frames = getArtworkFrames(item);
+    if (frames.length <= 1) return;
+    stopTurntableSpin();
+    ttDrag = {
+      area,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startIdx: state.lightboxAngleIdx || 0,
+      frameCount: frames.length,
+      axis: null,
+      item,
+    };
+    area.classList.add('is-dragging');
+    try { area.setPointerCapture(e.pointerId); } catch {}
+  });
+
+  lbOverlay.addEventListener('pointermove', (e) => {
+    if (cropDrag && e.pointerId === cropDrag.pointerId) {
+      e.preventDefault();
+      const dx = (e.clientX - cropDrag.startX) / cropDrag.boxW;
+      const dy = (e.clientY - cropDrag.startY) / cropDrag.boxH;
+      const sr = cropDrag.startRect;
+      const minSize = 0.08;
+      let next;
+      if (cropDrag.handle === 'move') {
+        const nx = Math.min(Math.max(0, sr.x + dx), Math.max(0, 1 - sr.w));
+        const ny = Math.min(Math.max(0, sr.y + dy), Math.max(0, 1 - sr.h));
+        next = { x: nx, y: ny, w: sr.w, h: sr.h };
+      } else {
+        let x1 = sr.x;
+        let y1 = sr.y;
+        let x2 = sr.x + sr.w;
+        let y2 = sr.y + sr.h;
+        if (cropDrag.handle.includes('w')) x1 = Math.min(Math.max(0, sr.x + dx), x2 - minSize);
+        if (cropDrag.handle.includes('e')) x2 = Math.max(Math.min(1, sr.x + sr.w + dx), x1 + minSize);
+        if (cropDrag.handle.includes('n')) y1 = Math.min(Math.max(0, sr.y + dy), y2 - minSize);
+        if (cropDrag.handle.includes('s')) y2 = Math.max(Math.min(1, sr.y + sr.h + dy), y1 + minSize);
+        next = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+      }
+      state.lightboxCropRect = next;
+      updateCropOverlayDom(next);
+      return;
+    }
+
+    if (!ttDrag || e.pointerId !== ttDrag.pointerId) return;
+    const dx = e.clientX - ttDrag.startX;
+    const dy = e.clientY - ttDrag.startY;
+    if (!ttDrag.axis) {
+      if (Math.hypot(dx, dy) < 8) return;
+      ttDrag.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+      if (ttDrag.axis === 'y') {
+        ttDrag.area.classList.remove('is-dragging');
+        ttDrag = null;
+        return;
+      }
+    }
+    e.preventDefault();
+    const width = ttDrag.area.clientWidth || 420;
+    const pxPerStep = Math.max(22, Math.min(62, Math.round(width / Math.max(ttDrag.frameCount * 1.35, 5))));
+    const stepDelta = Math.round(dx / pxPerStep);
+    setLightboxAngle(ttDrag.startIdx + stepDelta, ttDrag.item);
+  });
+
+  const endLightboxDrags = (e) => {
+    if (cropDrag && (!e || cropDrag.pointerId === undefined || e.pointerId === cropDrag.pointerId)) {
+      cropDrag.overlay?.classList.remove('is-dragging');
+      lbOverlay.classList.remove('is-crop-dragging');
+      cropDrag = null;
+    }
+    if (ttDrag && (!e || ttDrag.pointerId === undefined || e.pointerId === ttDrag.pointerId)) {
+      ttDrag.area.classList.remove('is-dragging');
+      ttDrag = null;
+    }
+  };
+  lbOverlay.addEventListener('pointerup', endLightboxDrags);
+  lbOverlay.addEventListener('pointercancel', endLightboxDrags);
+  window.addEventListener('pointerup', endLightboxDrags);
+
+  lbOverlay.addEventListener('input', (e) => {
+    if (e.target.id === 'lb-angle-scrubber') {
+      stopTurntableSpin();
+      setLightboxAngle(Number(e.target.value));
+      return;
+    }
+    const sliderKey = e.target.dataset.lbStudioSlider;
+    if (sliderKey && state.auth.isCurator) {
+      if (!state.lightboxStudioDraft) {
+        const cur = state.artworks.find((x) => x.id === state.lightboxId);
+        state.lightboxStudioDraft = normalizeStudioSettings(cur?.metadata?.studio);
+      }
+      const val = Number(e.target.value);
+      state.lightboxStudioDraft[sliderKey] = val;
+      const readoutEl = document.getElementById(`lb-sv-${sliderKey}`);
+      if (readoutEl) {
+        if (sliderKey === 'tilt') readoutEl.textContent = `${val > 0 ? `+${val}` : val}°`;
+        else if (sliderKey === 'trim') readoutEl.textContent = `${val}%`;
+        else readoutEl.textContent = `${val >= 0 ? `+${val}` : val}%`;
+      }
+      applyLiveStudioPreviewToLightbox();
+    }
+  });
+
   lbOverlay.addEventListener('click', async (e) => {
     if (e.target === lbOverlay || e.target.closest('[data-lb-close]')) return closeLightbox();
     const navBtn = e.target.closest('[data-lb-nav]');
     if (navBtn) return navigateLightbox(Number(navBtn.dataset.lbNav));
+
+    if (e.target.closest('[data-lb-toggle-spin]')) {
+      toggleTurntableSpin();
+      return;
+    }
+
+    const stageModeBtn = e.target.closest('[data-lb-stage-mode]');
+    if (stageModeBtn) {
+      stopTurntableSpin();
+      state.lightboxStageMode = stageModeBtn.dataset.lbStageMode === 'photos' ? 'photos' : '3d';
+      renderLightbox();
+      return;
+    }
+
+    if (e.target.closest('[data-lb-toggle-3d-rotate]')) {
+      state.lightboxModelAutoRotate = !state.lightboxModelAutoRotate;
+      const mv = document.getElementById('lb-model-viewer');
+      if (mv) mv.autoRotate = state.lightboxModelAutoRotate;
+      const btn = e.target.closest('[data-lb-toggle-3d-rotate]');
+      if (btn) {
+        btn.classList.toggle('is-spinning', state.lightboxModelAutoRotate);
+        btn.innerHTML = `<span aria-hidden="true">${state.lightboxModelAutoRotate ? '⏸' : '↻'}</span> ${state.lightboxModelAutoRotate ? 'Pause Spin' : 'Auto-Rotate'}`;
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-reset-3d-view]')) {
+      const mv = document.getElementById('lb-model-viewer');
+      if (mv) {
+        mv.cameraOrbit = '0deg 72deg auto';
+        mv.fieldOfView = '28deg';
+        if (typeof mv.jumpCameraToGoal === 'function') mv.jumpCameraToGoal();
+      }
+      return;
+    }
+
+    const qualityBtn = e.target.closest('[data-lb-3d-quality]');
+    if (qualityBtn && state.auth.isCurator && !state.lightboxGen3dBusy) {
+      const nextId = qualityBtn.getAttribute('data-lb-3d-quality');
+      const preset = getGen3dPreset(nextId);
+      state.lightboxGen3dQuality = preset.id;
+      const box = qualityBtn.closest('.edit-model3d-box');
+      if (box) {
+        box.querySelectorAll('[data-lb-3d-quality]').forEach((btn) => {
+          const active = btn.getAttribute('data-lb-3d-quality') === preset.id;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+        const target = state.artworks.find((x) => x.id === state.lightboxId);
+        const frames = getArtworkFrames(target);
+        const hasModel = Boolean(getArtworkModel3D(target));
+        const usedCount = Math.min(frames.length, preset.maxAngles);
+        const genBtn = box.querySelector('[data-lb-generate-3d]');
+        if (genBtn) {
+          genBtn.textContent = `${hasModel ? '✦ Regenerate' : '✦ Generate'} · ${preset.label} (${usedCount} ${usedCount === 1 ? 'photo' : 'angles'})`;
+        }
+        const hintEl = box.querySelector('.edit-acquisition-hint');
+        if (hintEl) {
+          hintEl.textContent = `${preset.hint} Or upload an exact LiDAR scan (.glb) from iPhone Scaniverse / Polycam.`;
+        }
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-generate-3d]') && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (target) await generate3DModelForArtwork(target);
+      return;
+    }
+
+    if (e.target.closest('[data-lb-remove-3d]') && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      const oldPath = target?.metadata?.model3d?.path || null;
+      if (target) {
+        try {
+          const nextMeta = { ...(target.metadata || {}) };
+          delete nextMeta.model3d;
+          const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+          if (oldPath) removeArtworkAngleFiles([oldPath]).catch(() => {});
+          state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+          state.lightboxStageMode = 'photos';
+          state.lightboxGen3dError = null;
+          state.lightboxGen3dErrorCode = null;
+          renderApp();
+          renderLightbox();
+          showToast('Removed 3D model.');
+        } catch (err) {
+          showToast(err?.message || 'Could not remove 3D model.');
+        }
+      }
+      return;
+    }
+
+    const angleStepBtn = e.target.closest('[data-lb-angle-step]');
+    if (angleStepBtn) {
+      stopTurntableSpin();
+      setLightboxAngle((state.lightboxAngleIdx || 0) + Number(angleStepBtn.dataset.lbAngleStep));
+      return;
+    }
+
+    const anglePickBtn = e.target.closest('[data-lb-angle]');
+    if (anglePickBtn) {
+      stopTurntableSpin();
+      setLightboxAngle(Number(anglePickBtn.dataset.lbAngle));
+      return;
+    }
+
+    const studioPresetBtn = e.target.closest('[data-lb-studio-preset]');
+    if (studioPresetBtn && state.auth.isCurator) {
+      const cur = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!state.lightboxStudioDraft) {
+        state.lightboxStudioDraft = normalizeStudioSettings(cur?.metadata?.studio);
+      }
+      state.lightboxStudioDraft.preset = studioPresetBtn.dataset.lbStudioPreset;
+      document.querySelectorAll('#lb-edit-form [data-lb-studio-preset]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.lbStudioPreset === state.lightboxStudioDraft.preset);
+      });
+      applyLiveStudioPreviewToLightbox();
+      return;
+    }
+
+    if (e.target.closest('[data-lb-start-crop]') && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      stopTurntableSpin();
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target) return;
+      if (!state.lightboxStudioDraft) {
+        state.lightboxStudioDraft = normalizeStudioSettings(target.metadata?.studio);
+      }
+      const savedCrop = normalizeCropRect(state.lightboxStudioDraft.crop);
+      state.lightboxCropping = true;
+      state.lightboxStageMode = 'photos';
+      state.lightboxAngleIdx = 0;
+      state.lightboxCropRect = savedCrop ? { ...savedCrop } : { x: 0.06, y: 0.06, w: 0.88, h: 0.88 };
+      renderLightbox();
+      if (window.innerWidth < 900) {
+        const panel = document.getElementById('lightbox-panel');
+        if (panel) panel.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-crop-reset]') && state.auth.isCurator && state.lightboxCropping) {
+      state.lightboxCropRect = { x: 0, y: 0, w: 1, h: 1 };
+      updateCropOverlayDom(state.lightboxCropRect);
+      return;
+    }
+
+    if (e.target.closest('[data-lb-cancel-crop]') && state.auth.isCurator) {
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      renderLightbox();
+      return;
+    }
+
+    if (e.target.closest('[data-lb-apply-crop]') && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target || !state.lightboxCropRect) return;
+      if (!state.lightboxStudioDraft) {
+        state.lightboxStudioDraft = normalizeStudioSettings(target.metadata?.studio);
+      }
+      const nextCrop = normalizeCropRect(state.lightboxCropRect);
+      state.lightboxStudioDraft.crop = nextCrop;
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropDirty = !cropRectsEqual(nextCrop, target.metadata?.studio?.crop);
+      state.lightboxCutoutCache = null;
+
+      try {
+        await syncLightboxCropPreview(target, nextCrop);
+      } catch (err) {
+        state.lightboxCropPreview = null;
+        showToast(err?.message || 'Could not preview crop on original photo.');
+      }
+
+      if (state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+        const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+        await previewLightboxStudioBackdrop(
+          target,
+          previewMode,
+          state.lightboxBackdropChoice,
+          state.lightboxPaperFlatness,
+          state.lightboxFrameChoice
+        );
+      } else {
+        renderLightbox();
+        showToast(
+          nextCrop
+            ? 'Crop applied — Straighten, Edge Trim & Studio Framing now work inside your crop.'
+            : 'Reset crop to full original photo.'
+        );
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-clear-crop]') && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target) return;
+      if (!state.lightboxStudioDraft) {
+        state.lightboxStudioDraft = normalizeStudioSettings(target.metadata?.studio);
+      }
+      state.lightboxStudioDraft.crop = null;
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropPreview = null;
+      state.lightboxCropDirty = !cropRectsEqual(null, target.metadata?.studio?.crop);
+      state.lightboxCutoutCache = null;
+
+      if (state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+        const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+        await previewLightboxStudioBackdrop(
+          target,
+          previewMode,
+          state.lightboxBackdropChoice,
+          state.lightboxPaperFlatness,
+          state.lightboxFrameChoice
+        );
+      } else {
+        renderLightbox();
+        showToast('Cleared crop — showing full original photo.');
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-reset-studio]') && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      state.lightboxStudioDraft = normalizeStudioSettings({ preset: 'museum' });
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropPreview = null;
+      state.lightboxCropDirty = !cropRectsEqual(null, target?.metadata?.studio?.crop);
+      state.lightboxCutoutCache = null;
+      if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+        const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+        await previewLightboxStudioBackdrop(
+          target,
+          previewMode,
+          state.lightboxBackdropChoice,
+          state.lightboxPaperFlatness,
+          state.lightboxFrameChoice
+        );
+      } else {
+        renderLightbox();
+      }
+      return;
+    }
+
+    const lbBackdropSwatchBtn = e.target.closest('[data-lb-backdrop-swatch]');
+    if (lbBackdropSwatchBtn && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      const nextId = lbBackdropSwatchBtn.getAttribute('data-lb-backdrop-swatch');
+      if (nextId) {
+        state.lightboxBackdropChoice = nextId;
+        state.backdropPrefs = { ...state.backdropPrefs, backdrop: nextId };
+        saveBackdropPrefs(state.backdropPrefs);
+        const target = state.artworks.find((x) => x.id === state.lightboxId);
+        if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+          const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+          await previewLightboxStudioBackdrop(
+            target,
+            previewMode,
+            nextId,
+            state.lightboxPaperFlatness,
+            state.lightboxFrameChoice
+          );
+        } else {
+          const box = lbBackdropSwatchBtn.closest('.edit-backdrop-box');
+          if (box) {
+            box.querySelectorAll('[data-lb-backdrop-swatch]').forEach((b) => {
+              const active = b.getAttribute('data-lb-backdrop-swatch') === nextId;
+              b.classList.toggle('is-active', active);
+              b.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    const lbFrameBtn = e.target.closest('[data-lb-frame]');
+    if (lbFrameBtn && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      const nextFrame = lbFrameBtn.getAttribute('data-lb-frame');
+      if (nextFrame) {
+        state.lightboxFrameChoice = nextFrame;
+        state.backdropPrefs = { ...state.backdropPrefs, frame: nextFrame };
+        saveBackdropPrefs(state.backdropPrefs);
+        const target = state.artworks.find((x) => x.id === state.lightboxId);
+        if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+          const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+          await previewLightboxStudioBackdrop(
+            target,
+            previewMode,
+            state.lightboxBackdropChoice,
+            state.lightboxPaperFlatness,
+            nextFrame
+          );
+        } else if (target && state.lightboxCutoutCache && state.lightboxCutoutCache.itemId === target.id) {
+          await previewLightboxStudioBackdrop(
+            target,
+            'ai-cutout',
+            state.lightboxBackdropChoice,
+            state.lightboxPaperFlatness,
+            nextFrame
+          );
+        } else {
+          const box = lbFrameBtn.closest('.edit-backdrop-box');
+          if (box) {
+            box.querySelectorAll('[data-lb-frame]').forEach((b) => {
+              const active = b.getAttribute('data-lb-frame') === nextFrame;
+              b.classList.toggle('is-active', active);
+              b.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    const lbCutoutSensBtn = e.target.closest('[data-lb-cutout-sensitivity]');
+    if (lbCutoutSensBtn && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      const nextSens = lbCutoutSensBtn.getAttribute('data-lb-cutout-sensitivity');
+      if (nextSens) {
+        state.lightboxCutoutSensitivity = nextSens;
+        state.backdropPrefs = { ...state.backdropPrefs, cutoutSensitivity: nextSens };
+        saveBackdropPrefs(state.backdropPrefs);
+        const target = state.artworks.find((x) => x.id === state.lightboxId);
+        if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+          await previewLightboxStudioBackdrop(
+            target,
+            'ai-cutout',
+            state.lightboxBackdropChoice,
+            state.lightboxPaperFlatness,
+            state.lightboxFrameChoice,
+            nextSens
+          );
+        } else {
+          const box = lbCutoutSensBtn.closest('.edit-backdrop-box');
+          if (box) {
+            box.querySelectorAll('[data-lb-cutout-sensitivity]').forEach((b) => {
+              const active = b.getAttribute('data-lb-cutout-sensitivity') === nextSens;
+              b.classList.toggle('is-active', active);
+              b.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    const lbPaperFlatnessBtn = e.target.closest('[data-lb-paper-flatness]');
+    if (lbPaperFlatnessBtn && state.auth.isCurator && !state.lightboxBackdropBusy && !state.lightboxBakeBusy) {
+      const nextFlat = lbPaperFlatnessBtn.getAttribute('data-lb-paper-flatness');
+      if (nextFlat) {
+        state.lightboxPaperFlatness = nextFlat;
+        state.backdropPrefs = { ...state.backdropPrefs, paperFlatness: nextFlat };
+        saveBackdropPrefs(state.backdropPrefs);
+        const target = state.artworks.find((x) => x.id === state.lightboxId);
+        if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+          const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+          await previewLightboxStudioBackdrop(
+            target,
+            previewMode,
+            state.lightboxBackdropChoice,
+            nextFlat,
+            state.lightboxFrameChoice
+          );
+        } else {
+          const box = lbPaperFlatnessBtn.closest('.edit-backdrop-box');
+          if (box) {
+            box.querySelectorAll('[data-lb-paper-flatness]').forEach((b) => {
+              const active = b.getAttribute('data-lb-paper-flatness') === nextFlat;
+              b.classList.toggle('is-active', active);
+              b.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    const lbApplyBackdropBtn = e.target.closest('[data-lb-apply-backdrop]');
+    if (lbApplyBackdropBtn && state.auth.isCurator) {
+      const mode = lbApplyBackdropBtn.getAttribute('data-lb-apply-backdrop') || 'ai-cutout';
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (target) {
+        await previewLightboxStudioBackdrop(
+          target,
+          mode,
+          state.lightboxBackdropChoice,
+          state.lightboxPaperFlatness,
+          state.lightboxFrameChoice
+        );
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-cancel-backdrop]') && state.auth.isCurator) {
+      state.lightboxBackdropDraft = null;
+      state.lightboxBackdropStatus = '';
+      renderLightbox();
+      return;
+    }
+
+    if (e.target.closest('[data-lb-save-backdrop]') && state.auth.isCurator) {
+      const draft = state.lightboxBackdropDraft;
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!draft || !target || draft.itemId !== target.id || state.lightboxBakeBusy) return;
+      state.lightboxBakeBusy = true;
+      renderLightbox();
+      try {
+        const updated = await replaceArtworkPrimaryImage(target, draft.processed, state.artworks);
+        state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+        state.lightboxStudioDraft = normalizeStudioSettings(updated.metadata?.studio);
+        state.lightboxBackdropDraft = null;
+        state.lightboxCropping = false;
+        state.lightboxCropRect = null;
+        state.lightboxCropPreview = null;
+        state.lightboxCropDirty = false;
+        state.lightboxCutoutCache = null;
+        state.lightboxAngleIdx = 0;
+        renderApp();
+        const cfg = getStudioBackdropConfig(draft.backdrop);
+        const fCfg = getStudioFrameConfig(draft.frame);
+        showToast(
+          `Saved ${cfg.label}${fCfg.id !== 'none' ? ` + ${fCfg.label}` : ''} — original photo preserved safely.`
+        );
+      } catch (err) {
+        showToast(err?.message || 'Could not save studio backdrop.');
+      } finally {
+        state.lightboxBakeBusy = false;
+        renderLightbox();
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-lb-restore-original]') && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target || state.lightboxBakeBusy || state.lightboxBackdropBusy) return;
+      state.lightboxBakeBusy = true;
+      renderLightbox();
+      try {
+        const updated = await restoreArtworkOriginalImage(target, state.artworks);
+        state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+        state.lightboxStudioDraft = normalizeStudioSettings(updated.metadata?.studio);
+        state.lightboxBackdropDraft = null;
+        state.lightboxCropping = false;
+        state.lightboxCropRect = null;
+        state.lightboxCropPreview = null;
+        state.lightboxCropDirty = false;
+        state.lightboxCutoutCache = null;
+        state.lightboxAngleIdx = 0;
+        renderApp();
+        showToast('Restored original untouched camera photo.');
+      } catch (err) {
+        showToast(err?.message || 'Could not restore original photo.');
+      } finally {
+        state.lightboxBakeBusy = false;
+        renderLightbox();
+      }
+      return;
+    }
+
+    if ((e.target.closest('[data-lb-bake-studio]') || e.target.closest('[data-lb-rotate-90]')) && state.auth.isCurator) {
+      if (state.lightboxBakeBusy) return;
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target) return;
+      const isRot90 = Boolean(e.target.closest('[data-lb-rotate-90]'));
+      const sd = state.lightboxStudioDraft || normalizeStudioSettings(target.metadata?.studio);
+      const activeCrop = normalizeCropRect(sd.crop);
+      const useOrig = !isRot90 && Boolean(state.lightboxCropDirty || (activeCrop && !target.metadata?.studio?.backdrop));
+      const sourceUrl = useOrig ? getArtworkOriginalImageUrl(target) || target.imageSrc : target.imageSrc;
+      state.lightboxBakeBusy = true;
+      renderLightbox();
+      try {
+        const processed = await runStudioPolishOnImage(sourceUrl, {
+          crop: useOrig ? activeCrop : null,
+          autoBalance: !isRot90,
+          rotate90: isRot90 ? 90 : 0,
+          tilt: isRot90 ? 0 : sd.tilt || 0,
+          trim: isRot90 ? 0 : sd.trim || 0,
+        });
+        const palette = processed.canvas ? extractPigmentPalette(processed.canvas, 5) : target.palette;
+        const replacePayload = { ...processed, palette };
+        if (!useOrig && !isRot90) {
+          delete replacePayload.crop;
+        }
+        const updated = await replaceArtworkPrimaryImage(
+          target,
+          replacePayload,
+          state.artworks
+        );
+        state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+        state.lightboxStudioDraft = normalizeStudioSettings(updated.metadata?.studio);
+        state.lightboxBackdropDraft = null;
+        state.lightboxCropping = false;
+        state.lightboxCropRect = null;
+        state.lightboxCropPreview = null;
+        state.lightboxCropDirty = false;
+        state.lightboxCutoutCache = null;
+        state.lightboxAngleIdx = 0;
+        renderApp();
+        showToast(
+          isRot90
+            ? 'Rotated photo 90° and saved.'
+            : activeCrop
+            ? 'Baked crop, straighten & Auto White-Balance — original photo preserved.'
+            : 'Applied Studio Auto White-Balance & saved crisp photo.'
+        );
+      } catch (err) {
+        showToast(err?.message || 'Could not process photo for studio bake.');
+      } finally {
+        state.lightboxBakeBusy = false;
+        renderLightbox();
+      }
+      return;
+    }
+
+    const moveLbAngBtn = e.target.closest('[data-lb-move-angle]');
+    if (moveLbAngBtn && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      const idx = Number(moveLbAngBtn.dataset.lbMoveAngle);
+      const dir = Number(moveLbAngBtn.dataset.dir);
+      const curAngles = Array.isArray(target?.metadata?.angles) ? [...target.metadata.angles] : [];
+      const nextIdx = idx + dir;
+      if (target && nextIdx >= 0 && nextIdx < curAngles.length) {
+        const [moved] = curAngles.splice(idx, 1);
+        curAngles.splice(nextIdx, 0, moved);
+        try {
+          const nextMeta = { ...(target.metadata || {}), angles: curAngles };
+          const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+          state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+          renderApp();
+          renderLightbox();
+        } catch (err) {
+          showToast(err?.message || 'Could not reorder angles.');
+        }
+      }
+      return;
+    }
+
+    const delLbAngBtn = e.target.closest('[data-lb-del-angle]');
+    if (delLbAngBtn && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      const idx = Number(delLbAngBtn.dataset.lbDelAngle);
+      const curAngles = Array.isArray(target?.metadata?.angles) ? [...target.metadata.angles] : [];
+      if (target && idx >= 0 && idx < curAngles.length) {
+        const [removed] = curAngles.splice(idx, 1);
+        try {
+          const nextMeta = { ...(target.metadata || {}) };
+          if (curAngles.length) nextMeta.angles = curAngles;
+          else delete nextMeta.angles;
+          const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+          if (removed) {
+            removeArtworkAngleFiles([removed.path, removed.thumbPath]).catch(() => {});
+          }
+          state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+          state.lightboxAngleIdx = 0;
+          renderApp();
+          renderLightbox();
+          showToast('Removed 3D angle.');
+        } catch (err) {
+          showToast(err?.message || 'Could not remove angle.');
+        }
+      }
+      return;
+    }
 
     const shareBtn = e.target.closest('[data-share-plate]');
     if (shareBtn) {
@@ -3831,8 +7109,15 @@ function bindEvents() {
 
     const startEditBtn = e.target.closest('[data-lb-start-edit]');
     if (startEditBtn && state.auth.isCurator) {
+      stopTurntableSpin();
       const focusTarget = startEditBtn.dataset.lbStartEdit;
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
       state.lightboxEditing = true;
+      state.lightboxStudioDraft = normalizeStudioSettings(target?.metadata?.studio);
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropPreview = null;
+      state.lightboxCropDirty = false;
       renderLightbox();
       if (window.innerWidth < 900) {
         const side = document.querySelector('#lightbox-panel .lightbox-side');
@@ -3849,6 +7134,12 @@ function bindEvents() {
     }
     if (e.target.closest('[data-lb-cancel-edit]')) {
       state.lightboxEditing = false;
+      state.lightboxStudioDraft = null;
+      state.lightboxBackdropDraft = null;
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropPreview = null;
+      state.lightboxCropDirty = false;
       renderLightbox();
       return;
     }
@@ -3897,18 +7188,124 @@ function bindEvents() {
     }
   });
 
-  lbOverlay.addEventListener('change', (e) => {
+  lbOverlay.addEventListener('change', async (e) => {
     if (e.target.name === 'customSoldChoice') {
       const form = e.target.closest('#lb-edit-form');
       const modeInput = form?.querySelector('input[name="customSoldMode"]');
       if (modeInput) modeInput.value = e.target.value === 'sold' ? 'sold' : 'available';
+      return;
+    }
+
+    if (
+      e.target.matches('[data-lb-studio-slider="tilt"], [data-lb-studio-slider="trim"]') &&
+      state.auth.isCurator &&
+      !state.lightboxBackdropBusy &&
+      !state.lightboxBakeBusy
+    ) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (target && state.lightboxBackdropDraft && state.lightboxBackdropDraft.itemId === target.id) {
+        const previewMode = state.lightboxBackdropDraft.requestedMode || state.lightboxBackdropDraft.mode;
+        await previewLightboxStudioBackdrop(
+          target,
+          previewMode,
+          state.lightboxBackdropChoice,
+          state.lightboxPaperFlatness,
+          state.lightboxFrameChoice
+        );
+      }
+      return;
+    }
+
+    if (e.target.matches('[data-lb-upload-glb]') && state.auth.isCurator) {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file || state.lightboxGlbBusy) return;
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target) return;
+
+      state.lightboxGlbBusy = true;
+      state.lightboxGen3dError = null;
+      state.lightboxGen3dErrorCode = null;
+      renderLightbox();
+      try {
+        const oldPath = target.metadata?.model3d?.path || null;
+        const year = (target.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+        const uploadedModel = await uploadArtworkModel3D(target.id, year, file, {
+          fileName: file.name,
+          fileSize: file.size,
+          source: 'upload',
+        });
+        const nextMeta = { ...(target.metadata || {}), model3d: uploadedModel };
+        const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+        if (oldPath && uploadedModel.path && oldPath !== uploadedModel.path) {
+          removeArtworkAngleFiles([oldPath]).catch(() => {});
+        }
+        state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+        await ensureModelViewerLoaded().catch(() => {});
+        state.lightboxStageMode = '3d';
+        state.lightboxModelAutoRotate = true;
+        renderApp();
+        showToast(`Uploaded 3D model "${file.name}" — drag to orbit 360°!`);
+      } catch (err) {
+        state.lightboxGen3dErrorCode = err?.code || 'GLB_UPLOAD_ERROR';
+        state.lightboxGen3dError = err?.message || 'Could not upload .glb 3D model.';
+        showToast(state.lightboxGen3dError);
+      } finally {
+        state.lightboxGlbBusy = false;
+        renderLightbox();
+      }
+      return;
+    }
+
+    if (e.target.matches('[data-lb-add-angles]') && state.auth.isCurator) {
+      const files = Array.from(e.target.files || []).filter(
+        (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|avif|gif)$/i.test(f.name)
+      );
+      e.target.value = '';
+      if (!files.length || state.lightboxAnglesBusy) return;
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target) return;
+
+      state.lightboxAnglesBusy = true;
+      renderLightbox();
+      try {
+        const curAngles = Array.isArray(target.metadata?.angles) ? [...target.metadata.angles] : [];
+        const autoPol = Boolean(target.metadata?.studio?.autoPolished);
+        const year = (target.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+        for (const file of files) {
+          const vis = autoPol
+            ? await runStudioPolishOnImage(file, { autoBalance: true })
+            : await processImageVisuals(file, 2000, 640);
+          if (!vis.dataUrl) continue;
+          const uploaded = await uploadArtworkAngle(target.id, year, {
+            id: uid('ang'),
+            label: `Angle ${curAngles.length + 2}`,
+            imageSrc: vis.dataUrl,
+            thumbDataUrl: vis.thumbDataUrl,
+            fullBlob: vis.fullBlob,
+            thumbBlob: vis.thumbBlob,
+          });
+          curAngles.push(uploaded);
+        }
+        const nextMeta = { ...(target.metadata || {}), angles: curAngles };
+        const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+        state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+        preloadArtworkFrames(getArtworkFrames(updated));
+        renderApp();
+        showToast(`Added ${files.length} 3D ${files.length === 1 ? 'angle' : 'angles'} — drag the artwork to spin 360°!`);
+      } catch (err) {
+        showToast(err?.message || 'Could not upload 3D angles.');
+      } finally {
+        state.lightboxAnglesBusy = false;
+        renderLightbox();
+      }
     }
   });
 
   lbOverlay.addEventListener('submit', async (e) => {
     if (e.target.id !== 'lb-edit-form' || !state.auth.isCurator) return;
     e.preventDefault();
-    const target = state.artworks.find((x) => x.id === state.lightboxId);
+    let target = state.artworks.find((x) => x.id === state.lightboxId);
     if (!target) return;
     const fd = new FormData(e.target);
     const newDate = String(fd.get('date') || '').trim();
@@ -3920,40 +7317,99 @@ function bindEvents() {
       return;
     }
 
-    const soldMode = String(fd.get('customSoldMode') || 'auto');
-
-    const nextMeta = { ...(target.metadata || {}) };
-    if (parsedPrice.empty) delete nextMeta.customPrice;
-    else nextMeta.customPrice = parsedPrice.value;
-
-    if (soldMode === 'sold') nextMeta.customSold = true;
-    else if (soldMode === 'available') nextMeta.customSold = false;
-    else delete nextMeta.customSold;
-
-    if (newDate && newDate !== target.date) {
-      nextMeta.dateSource = 'MANUAL';
-      nextMeta.dateSourceLabel = 'Edited in catalog';
-      nextMeta.dateConfidence = 'high';
+    // If curator hit Save while crop overlay was still open, include that crop rect
+    if (state.lightboxCropping && state.lightboxCropRect) {
+      if (!state.lightboxStudioDraft) {
+        state.lightboxStudioDraft = normalizeStudioSettings(target.metadata?.studio);
+      }
+      const nextCrop = normalizeCropRect(state.lightboxCropRect);
+      state.lightboxStudioDraft.crop = nextCrop;
+      state.lightboxCropDirty = !cropRectsEqual(nextCrop, target.metadata?.studio?.crop);
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
     }
 
-    const patch = {
-      title: String(fd.get('title') || '').trim() || target.title,
-      date: newDate || target.date,
-      subject: String(fd.get('subject') || target.subject),
-      medium: String(fd.get('medium') || '').trim(),
-      paper: String(fd.get('paper') || '').trim(),
-      story: String(fd.get('story') || '').trim(),
-      tags: String(fd.get('tags') || '').split(',').map((t) => t.trim()).filter(Boolean),
-      metadata: nextMeta,
-    };
+    const soldMode = String(fd.get('customSoldMode') || 'auto');
+    let cleanStudio = state.lightboxStudioDraft ? normalizeStudioSettings(state.lightboxStudioDraft) : null;
+    const cropChanged = Boolean(
+      cleanStudio && (state.lightboxCropDirty || !cropRectsEqual(cleanStudio.crop, target.metadata?.studio?.crop))
+    );
 
     try {
+      let bakedCrop = false;
+      if (cropChanged) {
+        const origUrl = getArtworkOriginalImageUrl(target) || target.imageSrc;
+        if (!cleanStudio.crop && !cleanStudio.tilt && !cleanStudio.trim && hasSavedOriginalPhoto(target)) {
+          target = await restoreArtworkOriginalImage(target, state.artworks);
+        } else {
+          const processed = await runStudioPolishOnImage(origUrl, {
+            crop: cleanStudio.crop,
+            autoBalance: false,
+            tilt: cleanStudio.tilt || 0,
+            trim: cleanStudio.trim || 0,
+          });
+          const palette = processed.canvas ? extractPigmentPalette(processed.canvas, 5) : target.palette;
+          target = await replaceArtworkPrimaryImage(target, { ...processed, palette }, state.artworks);
+        }
+        state.artworks = state.artworks.map((a) => (a.id === target.id ? target : a));
+        cleanStudio = {
+          ...cleanStudio,
+          tilt: 0,
+          trim: 0,
+          autoPolished: Boolean(target.metadata?.studio?.autoPolished),
+        };
+        delete cleanStudio.backdrop;
+        delete cleanStudio.backdropMode;
+        delete cleanStudio.frame;
+        bakedCrop = true;
+      }
+
+      const nextMeta = { ...(target.metadata || {}) };
+      if (parsedPrice.empty) delete nextMeta.customPrice;
+      else nextMeta.customPrice = parsedPrice.value;
+
+      if (soldMode === 'sold') nextMeta.customSold = true;
+      else if (soldMode === 'available') nextMeta.customSold = false;
+      else delete nextMeta.customSold;
+
+      if (cleanStudio) {
+        if (hasCustomStudioSettings(cleanStudio) || cleanStudio.autoPolished) {
+          nextMeta.studio = cleanStudio;
+        } else {
+          delete nextMeta.studio;
+        }
+      }
+
+      if (newDate && newDate !== target.date) {
+        nextMeta.dateSource = 'MANUAL';
+        nextMeta.dateSourceLabel = 'Edited in catalog';
+        nextMeta.dateConfidence = 'high';
+      }
+
+      const patch = {
+        title: String(fd.get('title') || '').trim() || target.title,
+        date: newDate || target.date,
+        subject: String(fd.get('subject') || target.subject),
+        medium: String(fd.get('medium') || '').trim(),
+        paper: String(fd.get('paper') || '').trim(),
+        story: String(fd.get('story') || '').trim(),
+        tags: String(fd.get('tags') || '').split(',').map((t) => t.trim()).filter(Boolean),
+        metadata: nextMeta,
+      };
+
       const updated = await updateArtworkRecord(target.id, patch, state.artworks);
       state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
       state.lightboxEditing = false;
+      state.lightboxStudioDraft = null;
+      state.lightboxBackdropDraft = null;
+      state.lightboxCropping = false;
+      state.lightboxCropRect = null;
+      state.lightboxCropPreview = null;
+      state.lightboxCropDirty = false;
+      state.lightboxCutoutCache = null;
       renderApp();
       renderLightbox();
-      showToast('Catalog card saved & call number refreshed.');
+      showToast(bakedCrop ? 'Crop, straighten & catalog card saved — original photo preserved.' : 'Catalog card & studio grade saved.');
     } catch (err) {
       showToast(err?.message || 'Could not save changes.');
     }
@@ -3992,11 +7448,25 @@ function bindEvents() {
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (state.inquiryId) closeInquiryModal();
+      else if (state.lightboxCropping) {
+        state.lightboxCropping = false;
+        state.lightboxCropRect = null;
+        renderLightbox();
+      }
       else if (state.lightboxId) closeLightbox();
-      else { closeDepositDrawer(); closeSettingsDrawer(); closeAuthModal(); }
+      else { closeMobileSidebar(); closeDepositDrawer(); closeSettingsDrawer(); closeAuthModal(); }
     } else if (state.lightboxId && !state.lightboxEditing && !state.inquiryId) {
-      if (e.key === 'ArrowLeft') navigateLightbox(-1);
-      else if (e.key === 'ArrowRight') navigateLightbox(1);
+      if (e.key === '[' || (e.shiftKey && e.key === 'ArrowLeft')) {
+        stopTurntableSpin();
+        setLightboxAngle((state.lightboxAngleIdx || 0) - 1);
+      } else if (e.key === ']' || (e.shiftKey && e.key === 'ArrowRight')) {
+        stopTurntableSpin();
+        setLightboxAngle((state.lightboxAngleIdx || 0) + 1);
+      } else if (e.key === 'ArrowLeft') {
+        navigateLightbox(-1);
+      } else if (e.key === 'ArrowRight') {
+        navigateLightbox(1);
+      }
     } else if (e.shiftKey && e.key === 'C' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
       if (!state.auth.isCurator) openAuthModal();
     }

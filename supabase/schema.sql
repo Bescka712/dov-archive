@@ -166,8 +166,8 @@ values (
   'artworks',
   'artworks',
   true,
-  15728640, -- 15 MB max per file
-  array['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+  52428800, -- 50 MB max per file (supports high-res images & 3D .glb meshes)
+  array['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'model/gltf-binary', 'application/octet-stream']
 )
 on conflict (id) do update
 set public = excluded.public,

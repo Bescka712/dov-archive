@@ -242,13 +242,127 @@ async function idbSet(key, value) {
 function publicStorageUrl(path) {
   if (!path) return '';
   if (/^(https?:|data:|\/)/i.test(path)) return path;
+  if (!supabase) return path;
   const { data } = supabase.storage.from(BUCKET).getPublicUrl(path);
   return data?.publicUrl || '';
+}
+
+function resolveStoredAngles(rawAngles) {
+  if (!Array.isArray(rawAngles) || !rawAngles.length) return [];
+  return rawAngles
+    .filter((a) => a && (a.path || a.imageSrc))
+    .map((a, idx) => {
+      const imageSrc = a.path ? publicStorageUrl(a.path) : a.imageSrc;
+      const thumbSrc = a.thumbPath ? publicStorageUrl(a.thumbPath) : a.thumbSrc || imageSrc;
+      return {
+        id: a.id || `angle-${idx + 2}`,
+        path: a.path || null,
+        thumbPath: a.thumbPath || null,
+        imageSrc,
+        thumbSrc,
+        label: a.label || `Angle ${idx + 2}`,
+      };
+    });
+}
+
+export function serializeAnglesForStorage(angles) {
+  if (!Array.isArray(angles) || !angles.length) return [];
+  return angles
+    .filter((a) => a && (a.path || a.imageSrc))
+    .map((a, idx) => {
+      if (a.path) {
+        return {
+          id: a.id || `angle-${idx + 2}`,
+          path: a.path,
+          ...(a.thumbPath ? { thumbPath: a.thumbPath } : {}),
+          label: a.label || `Angle ${idx + 2}`,
+        };
+      }
+      return {
+        id: a.id || `angle-${idx + 2}`,
+        imageSrc: a.imageSrc,
+        thumbSrc: a.thumbSrc || a.imageSrc,
+        label: a.label || `Angle ${idx + 2}`,
+      };
+    });
+}
+
+export function resolveStoredModel3D(rawModel) {
+  if (!rawModel || typeof rawModel !== 'object') return null;
+  const url = rawModel.path ? publicStorageUrl(rawModel.path) : rawModel.url || rawModel.dataUrl || '';
+  if (!url) return null;
+  return {
+    path: rawModel.path || null,
+    url,
+    source: rawModel.source || 'upload',
+    quality: rawModel.quality || null,
+    qualityLabel: rawModel.qualityLabel || null,
+    fileName: rawModel.fileName || 'model.glb',
+    fileSize: rawModel.fileSize || null,
+    inputCount: rawModel.inputCount || null,
+    isTemporaryUrl: Boolean(!rawModel.path && rawModel.isTemporaryUrl),
+    createdAt: rawModel.createdAt || null,
+  };
+}
+
+export function serializeModel3DForStorage(model) {
+  if (!model || typeof model !== 'object') return null;
+  if (model.path) {
+    return {
+      path: model.path,
+      source: model.source || 'upload',
+      ...(model.quality ? { quality: model.quality } : {}),
+      ...(model.qualityLabel ? { qualityLabel: model.qualityLabel } : {}),
+      fileName: model.fileName || 'model.glb',
+      ...(model.fileSize ? { fileSize: model.fileSize } : {}),
+      ...(model.inputCount ? { inputCount: model.inputCount } : {}),
+      ...(model.createdAt ? { createdAt: model.createdAt } : {}),
+    };
+  }
+  const url = model.url || model.dataUrl || '';
+  if (!url) return null;
+  return {
+    url,
+    source: model.source || 'upload',
+    ...(model.quality ? { quality: model.quality } : {}),
+    ...(model.qualityLabel ? { qualityLabel: model.qualityLabel } : {}),
+    fileName: model.fileName || 'model.glb',
+    ...(model.fileSize ? { fileSize: model.fileSize } : {}),
+    ...(model.inputCount ? { inputCount: model.inputCount } : {}),
+    ...(model.isTemporaryUrl ? { isTemporaryUrl: true } : {}),
+    ...(model.createdAt ? { createdAt: model.createdAt } : {}),
+  };
+}
+
+export function getArtworkModel3D(item) {
+  if (!item) return null;
+  return resolveStoredModel3D(item.metadata?.model3d);
+}
+
+export function getArtworkFrames(item) {
+  if (!item) return [];
+  const primary = {
+    id: 'primary',
+    isPrimary: true,
+    imageSrc: item.imageSrc,
+    thumbSrc: item.thumbSrc || item.imageSrc,
+    label: 'Front',
+  };
+  const extras = resolveStoredAngles(item.metadata?.angles);
+  return [primary, ...extras];
 }
 
 function mapCloudRow(row) {
   const imageSrc = publicStorageUrl(row.image_path);
   const thumbSrc = row.thumb_path ? publicStorageUrl(row.thumb_path) : imageSrc;
+  const rawMeta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  const angles = resolveStoredAngles(rawMeta.angles);
+  const model3d = resolveStoredModel3D(rawMeta.model3d);
+  const metadata = {
+    ...rawMeta,
+    ...(angles.length ? { angles } : {}),
+    ...(model3d ? { model3d } : {}),
+  };
   return {
     id: row.id,
     isSample: false,
@@ -266,7 +380,7 @@ function mapCloudRow(row) {
     imagePath: row.image_path,
     thumbPath: row.thumb_path || null,
     palette: Array.isArray(row.palette) ? row.palette : [],
-    metadata: row.metadata || {},
+    metadata,
     createdAt: row.created_at,
   };
 }
@@ -436,8 +550,165 @@ export async function saveSettingsAndTaxonomy(profile, taxonomy) {
   if (error) throw error;
 }
 
-export async function createArtworkRecord(draft, localList) {
+async function uploadBlobToStorage(path, blob) {
+  const res = await supabase.storage.from(BUCKET).upload(path, blob, {
+    contentType: blob.type || 'image/jpeg',
+    cacheControl: '31536000',
+    upsert: false,
+  });
+  if (res.error) throw res.error;
+  return path;
+}
+
+export async function uploadArtworkAngle(artworkId, year, angleDraft) {
+  const angleId = angleDraft.id || `ang-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const label = angleDraft.label || 'Angle';
   if (!isCloudConfigured) {
+    return {
+      id: angleId,
+      imageSrc: angleDraft.imageSrc,
+      thumbSrc: angleDraft.thumbDataUrl || angleDraft.thumbSrc || angleDraft.imageSrc,
+      label,
+    };
+  }
+
+  let fullBlob = angleDraft.fullBlob;
+  if (!fullBlob && angleDraft.imageSrc?.startsWith('data:')) {
+    fullBlob = dataUrlToBlob(angleDraft.imageSrc);
+  } else if (!fullBlob && angleDraft.imageSrc) {
+    const res = await fetch(angleDraft.imageSrc);
+    fullBlob = await res.blob();
+  }
+  if (!fullBlob) throw new Error('Missing image data for 3D angle.');
+
+  const safeYear = String(year || new Date().toISOString().slice(0, 4)).slice(0, 4);
+  const basePath = `${safeYear}/${artworkId}-${angleId}`;
+  const fullPath = `${basePath}.jpg`;
+  const thumbPath = `${basePath}-thumb.jpg`;
+
+  await uploadBlobToStorage(fullPath, fullBlob);
+  let uploadedThumbPath = null;
+  if (angleDraft.thumbBlob) {
+    try {
+      await uploadBlobToStorage(thumbPath, angleDraft.thumbBlob);
+      uploadedThumbPath = thumbPath;
+    } catch {
+      uploadedThumbPath = null;
+    }
+  }
+
+  return {
+    id: angleId,
+    path: fullPath,
+    thumbPath: uploadedThumbPath,
+    imageSrc: publicStorageUrl(fullPath),
+    thumbSrc: uploadedThumbPath ? publicStorageUrl(uploadedThumbPath) : publicStorageUrl(fullPath),
+    label,
+  };
+}
+
+export async function removeArtworkAngleFiles(paths) {
+  if (!isCloudConfigured || !Array.isArray(paths) || !paths.length) return;
+  const clean = paths.filter((p) => p && !/^(https?:|data:|\/)/i.test(p));
+  if (clean.length) {
+    await supabase.storage.from(BUCKET).remove(clean);
+  }
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read 3D model file.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function uploadArtworkModel3D(artworkId, year, fileOrBlob, info = {}) {
+  if (!fileOrBlob) throw new Error('Missing 3D model file (.glb).');
+  const fileName = info.fileName || fileOrBlob.name || 'model.glb';
+  const fileSize = fileOrBlob.size || info.fileSize || null;
+  const source = info.source || 'upload';
+  const quality = info.quality || null;
+  const qualityLabel = info.qualityLabel || null;
+  const inputCount = info.inputCount || null;
+  const createdAt = new Date().toISOString();
+
+  if (!isCloudConfigured) {
+    const dataUrl = await blobToDataUrl(fileOrBlob);
+    return {
+      path: null,
+      url: dataUrl,
+      source,
+      quality,
+      qualityLabel,
+      fileName,
+      fileSize,
+      inputCount,
+      createdAt,
+    };
+  }
+
+  const safeYear = String(year || new Date().toISOString().slice(0, 4)).slice(0, 4);
+  const stamp = Date.now().toString(36);
+  const modelPath = `${safeYear}/${artworkId}-model-${stamp}.glb`;
+
+  const uploadRes = await supabase.storage.from(BUCKET).upload(modelPath, fileOrBlob, {
+    contentType: 'model/gltf-binary',
+    cacheControl: '31536000',
+    upsert: false,
+  });
+
+  if (uploadRes.error) {
+    const msg = String(uploadRes.error.message || '');
+    const sizeBlocked = /maximum allowed size|too large|payload|413|size limit/i.test(msg);
+    const mimeBlocked = !sizeBlocked && /mime|type|not allowed|invalid/i.test(msg);
+    const err = new Error(
+      sizeBlocked
+        ? `High-poly .glb (${((fileSize || 0) / (1024 * 1024)).toFixed(1)} MB) exceeds your Supabase bucket size limit.`
+        : mimeBlocked
+        ? 'Supabase storage bucket "artworks" needs model/gltf-binary enabled in allowed MIME types.'
+        : msg || 'Could not upload 3D .glb model to storage.'
+    );
+    err.code = sizeBlocked ? 'BUCKET_SIZE_LIMIT' : mimeBlocked ? 'BUCKET_MIME_BLOCKED' : 'UPLOAD_FAILED';
+    err.fileSize = fileSize;
+    throw err;
+  }
+
+  return {
+    path: modelPath,
+    url: publicStorageUrl(modelPath),
+    source,
+    quality,
+    qualityLabel,
+    fileName,
+    fileSize,
+    inputCount,
+    createdAt,
+  };
+}
+
+export async function createArtworkRecord(draft, localList) {
+  const queuedAngles = Array.isArray(draft.angles) ? draft.angles : [];
+  if (!isCloudConfigured) {
+    const storedAngles = queuedAngles.map((a, idx) => ({
+      id: a.id || `ang-${idx + 2}`,
+      imageSrc: a.imageSrc,
+      thumbSrc: a.thumbDataUrl || a.thumbSrc || a.imageSrc,
+      label: a.label || `Angle ${idx + 2}`,
+    }));
+    const meta = { ...(draft.metadata || {}) };
+    if (draft.originalImageSrc && draft.originalImageSrc !== draft.imageSrc) {
+      meta.originalImageSrc = draft.originalImageSrc;
+      meta.originalThumbSrc = draft.originalThumbSrc || draft.originalImageSrc;
+    }
+    if (storedAngles.length) meta.angles = storedAngles;
+    if (draft.model3dFile) {
+      meta.model3d = await uploadArtworkModel3D('local', draft.date?.slice(0, 4), draft.model3dFile, {
+        fileName: draft.model3dFile.name,
+        source: 'upload',
+      });
+    }
     const record = {
       id: `art-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
       isSample: false,
@@ -453,7 +724,7 @@ export async function createArtworkRecord(draft, localList) {
       imageSrc: draft.imageSrc,
       thumbSrc: draft.thumbDataUrl || draft.imageSrc,
       palette: draft.palette || [],
-      metadata: draft.metadata || {},
+      metadata: meta,
       createdAt: new Date().toISOString(),
     };
     const next = [record, ...localList];
@@ -475,21 +746,63 @@ export async function createArtworkRecord(draft, localList) {
   }
   if (!fullBlob) throw new Error('Missing image file data for upload.');
 
-  const uploadFull = await supabase.storage.from(BUCKET).upload(imagePath, fullBlob, {
-    contentType: fullBlob.type || 'image/jpeg',
-    cacheControl: '31536000',
-    upsert: false,
-  });
-  if (uploadFull.error) throw uploadFull.error;
+  const uploadedPaths = [];
+  await uploadBlobToStorage(imagePath, fullBlob);
+  uploadedPaths.push(imagePath);
 
   let uploadedThumbPath = null;
   if (draft.thumbBlob) {
-    const uploadThumb = await supabase.storage.from(BUCKET).upload(thumbPath, draft.thumbBlob, {
-      contentType: 'image/jpeg',
-      cacheControl: '31536000',
-      upsert: false,
-    });
-    if (!uploadThumb.error) uploadedThumbPath = thumbPath;
+    try {
+      await uploadBlobToStorage(thumbPath, draft.thumbBlob);
+      uploadedThumbPath = thumbPath;
+      uploadedPaths.push(thumbPath);
+    } catch {
+      uploadedThumbPath = null;
+    }
+  }
+
+  let uploadedOrigPath = null;
+  if (draft.originalFullBlob && draft.originalFullBlob !== fullBlob) {
+    const origPath = `${year}/${id}-orig.jpg`;
+    try {
+      await uploadBlobToStorage(origPath, draft.originalFullBlob);
+      uploadedOrigPath = origPath;
+      uploadedPaths.push(origPath);
+    } catch {
+      uploadedOrigPath = null;
+    }
+  }
+
+  const uploadedAngles = [];
+  let uploadedModel3d = null;
+  try {
+    for (let i = 0; i < queuedAngles.length; i += 1) {
+      const uploaded = await uploadArtworkAngle(id, year, queuedAngles[i]);
+      if (uploaded.path) uploadedPaths.push(uploaded.path);
+      if (uploaded.thumbPath) uploadedPaths.push(uploaded.thumbPath);
+      uploadedAngles.push(uploaded);
+    }
+    if (draft.model3dFile) {
+      uploadedModel3d = await uploadArtworkModel3D(id, year, draft.model3dFile, {
+        fileName: draft.model3dFile.name,
+        source: 'upload',
+      });
+      if (uploadedModel3d.path) uploadedPaths.push(uploadedModel3d.path);
+    }
+  } catch (err) {
+    if (uploadedPaths.length) await supabase.storage.from(BUCKET).remove(uploadedPaths);
+    throw err;
+  }
+
+  const finalMetadata = { ...(draft.metadata || {}) };
+  if (uploadedOrigPath) {
+    finalMetadata.originalImagePath = uploadedOrigPath;
+  }
+  if (uploadedAngles.length) {
+    finalMetadata.angles = serializeAnglesForStorage(uploadedAngles);
+  }
+  if (uploadedModel3d) {
+    finalMetadata.model3d = serializeModel3DForStorage(uploadedModel3d);
   }
 
   const { data, error } = await supabase
@@ -508,14 +821,14 @@ export async function createArtworkRecord(draft, localList) {
       image_path: imagePath,
       thumb_path: uploadedThumbPath,
       palette: draft.palette || [],
-      metadata: draft.metadata || {},
+      metadata: finalMetadata,
     })
     .select()
     .single();
 
   if (error) {
     // Clean up orphaned storage objects if DB insert fails
-    await supabase.storage.from(BUCKET).remove([imagePath, ...(uploadedThumbPath ? [uploadedThumbPath] : [])]);
+    if (uploadedPaths.length) await supabase.storage.from(BUCKET).remove(uploadedPaths);
     throw error;
   }
 
@@ -523,25 +836,236 @@ export async function createArtworkRecord(draft, localList) {
 }
 
 export async function updateArtworkRecord(id, patch, localList) {
+  const cleanPatch = { ...patch };
+  if (cleanPatch.metadata && typeof cleanPatch.metadata === 'object') {
+    cleanPatch.metadata = { ...cleanPatch.metadata };
+    if (Array.isArray(cleanPatch.metadata.angles)) {
+      const serialized = serializeAnglesForStorage(cleanPatch.metadata.angles);
+      if (serialized.length) cleanPatch.metadata.angles = serialized;
+      else delete cleanPatch.metadata.angles;
+    }
+    if ('model3d' in cleanPatch.metadata) {
+      const serializedModel = serializeModel3DForStorage(cleanPatch.metadata.model3d);
+      if (serializedModel) cleanPatch.metadata.model3d = serializedModel;
+      else delete cleanPatch.metadata.model3d;
+    }
+  }
+
   if (!isCloudConfigured) {
-    const next = localList.map((a) => (a.id === id ? { ...a, ...patch } : a));
+    const next = localList.map((a) => (a.id === id ? { ...a, ...cleanPatch } : a));
     await idbSet('artworks', next);
     return next.find((a) => a.id === id);
   }
 
   const payload = { updated_at: new Date().toISOString() };
-  if ('title' in patch) payload.title = patch.title;
-  if ('date' in patch) payload.date = patch.date;
-  if ('subject' in patch) payload.subject = patch.subject;
-  if ('medium' in patch) payload.medium = patch.medium;
-  if ('paper' in patch) payload.paper = patch.paper;
-  if ('story' in patch) payload.story = patch.story;
-  if ('tags' in patch) payload.tags = patch.tags;
-  if ('favorite' in patch) payload.favorite = patch.favorite;
-  if ('metadata' in patch) payload.metadata = patch.metadata;
+  if ('title' in cleanPatch) payload.title = cleanPatch.title;
+  if ('date' in cleanPatch) payload.date = cleanPatch.date;
+  if ('subject' in cleanPatch) payload.subject = cleanPatch.subject;
+  if ('medium' in cleanPatch) payload.medium = cleanPatch.medium;
+  if ('paper' in cleanPatch) payload.paper = cleanPatch.paper;
+  if ('story' in cleanPatch) payload.story = cleanPatch.story;
+  if ('tags' in cleanPatch) payload.tags = cleanPatch.tags;
+  if ('favorite' in cleanPatch) payload.favorite = cleanPatch.favorite;
+  if ('palette' in cleanPatch) payload.palette = cleanPatch.palette;
+  if ('metadata' in cleanPatch) payload.metadata = cleanPatch.metadata;
 
   const { data, error } = await supabase.from('artworks').update(payload).eq('id', id).select().single();
   if (error) throw error;
+  return mapCloudRow(data);
+}
+
+export function getArtworkOriginalImageUrl(item) {
+  if (!item) return '';
+  if (item.metadata?.originalImagePath) {
+    return publicStorageUrl(item.metadata.originalImagePath);
+  }
+  if (item.metadata?.originalImageSrc) {
+    return item.metadata.originalImageSrc;
+  }
+  return item.imageSrc || '';
+}
+
+export function hasSavedOriginalPhoto(item) {
+  return Boolean(item?.metadata?.originalImagePath || item?.metadata?.originalImageSrc);
+}
+
+export async function replaceArtworkPrimaryImage(item, processed, localList) {
+  const studioPatch = {
+    ...(item.metadata?.studio || {}),
+    autoPolished: true,
+    tilt: 0,
+    trim: 0,
+  };
+  if (processed.backdrop) studioPatch.backdrop = processed.backdrop;
+  if (processed.backdropMode) studioPatch.backdropMode = processed.backdropMode;
+  if (processed.paperFlatness) studioPatch.paperFlatness = processed.paperFlatness;
+  if (processed.cutoutSensitivity) studioPatch.cutoutSensitivity = processed.cutoutSensitivity;
+  if (processed.frame) studioPatch.frame = processed.frame;
+  if ('crop' in processed) {
+    if (processed.crop) studioPatch.crop = processed.crop;
+    else delete studioPatch.crop;
+  }
+
+  const nextMeta = {
+    ...(item.metadata || {}),
+    width: processed.width || item.metadata?.width,
+    height: processed.height || item.metadata?.height,
+    studio: studioPatch,
+  };
+
+  // Preserve the untouched original camera photo so the curator can always restore or re-frame later
+  if (isCloudConfigured) {
+    if (!nextMeta.originalImagePath && item.imagePath && !/^(https?:|data:|\/)/i.test(item.imagePath)) {
+      nextMeta.originalImagePath = item.imagePath;
+      if (item.thumbPath && !/^(https?:|data:|\/)/i.test(item.thumbPath)) {
+        nextMeta.originalThumbPath = item.thumbPath;
+      }
+    }
+  } else if (!nextMeta.originalImageSrc && item.imageSrc) {
+    nextMeta.originalImageSrc = item.imageSrc;
+    nextMeta.originalThumbSrc = item.thumbSrc || item.imageSrc;
+  }
+
+  if (Array.isArray(nextMeta.angles)) {
+    const serialized = serializeAnglesForStorage(nextMeta.angles);
+    if (serialized.length) nextMeta.angles = serialized;
+    else delete nextMeta.angles;
+  }
+  if ('model3d' in nextMeta) {
+    const serializedModel = serializeModel3DForStorage(nextMeta.model3d);
+    if (serializedModel) nextMeta.model3d = serializedModel;
+    else delete nextMeta.model3d;
+  }
+
+  if (!isCloudConfigured) {
+    const next = localList.map((a) =>
+      a.id === item.id
+        ? {
+            ...a,
+            imageSrc: processed.dataUrl,
+            thumbSrc: processed.thumbDataUrl || processed.dataUrl,
+            palette: processed.palette?.length ? processed.palette : a.palette,
+            metadata: nextMeta,
+          }
+        : a
+    );
+    await idbSet('artworks', next);
+    return next.find((a) => a.id === item.id);
+  }
+
+  const year = (item.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+  const stamp = Date.now().toString(36);
+  const newImagePath = `${year}/${item.id}-studio-${stamp}.jpg`;
+  const newThumbPath = `${year}/${item.id}-studio-${stamp}-thumb.jpg`;
+
+  await uploadBlobToStorage(newImagePath, processed.fullBlob);
+  let uploadedThumbPath = null;
+  if (processed.thumbBlob) {
+    try {
+      await uploadBlobToStorage(newThumbPath, processed.thumbBlob);
+      uploadedThumbPath = newThumbPath;
+    } catch {
+      uploadedThumbPath = null;
+    }
+  }
+
+  const payload = {
+    image_path: newImagePath,
+    thumb_path: uploadedThumbPath,
+    metadata: nextMeta,
+    updated_at: new Date().toISOString(),
+  };
+  if (processed.palette?.length) payload.palette = processed.palette;
+
+  const { data, error } = await supabase.from('artworks').update(payload).eq('id', item.id).select().single();
+  if (error) {
+    await supabase.storage.from(BUCKET).remove([newImagePath, ...(uploadedThumbPath ? [uploadedThumbPath] : [])]);
+    throw error;
+  }
+
+  // Only remove intermediate replaced files — never delete the preserved originalImagePath backup!
+  const protectedOriginals = new Set([nextMeta.originalImagePath, nextMeta.originalThumbPath].filter(Boolean));
+  const oldPaths = [item.imagePath, item.thumbPath].filter(
+    (p) => p && !/^(https?:|data:|\/)/i.test(p) && !protectedOriginals.has(p)
+  );
+  if (oldPaths.length) {
+    supabase.storage.from(BUCKET).remove(oldPaths).catch(() => {});
+  }
+
+  return mapCloudRow(data);
+}
+
+export async function restoreArtworkOriginalImage(item, localList) {
+  if (!hasSavedOriginalPhoto(item)) throw new Error('No saved original photo backup found for this artwork.');
+
+  const nextMeta = { ...(item.metadata || {}) };
+  const nextStudio = { ...(nextMeta.studio || {}) };
+  delete nextStudio.backdrop;
+  delete nextStudio.backdropMode;
+  delete nextStudio.paperFlatness;
+  delete nextStudio.cutoutSensitivity;
+  delete nextStudio.frame;
+  delete nextStudio.crop;
+  nextStudio.autoPolished = false;
+  nextStudio.tilt = 0;
+  nextStudio.trim = 0;
+  nextMeta.studio = nextStudio;
+
+  if (Array.isArray(nextMeta.angles)) {
+    const serialized = serializeAnglesForStorage(nextMeta.angles);
+    if (serialized.length) nextMeta.angles = serialized;
+    else delete nextMeta.angles;
+  }
+  if ('model3d' in nextMeta) {
+    const serializedModel = serializeModel3DForStorage(nextMeta.model3d);
+    if (serializedModel) nextMeta.model3d = serializedModel;
+    else delete nextMeta.model3d;
+  }
+
+  if (!isCloudConfigured) {
+    const origSrc = nextMeta.originalImageSrc;
+    const origThumb = nextMeta.originalThumbSrc || origSrc;
+    delete nextMeta.originalImageSrc;
+    delete nextMeta.originalThumbSrc;
+    const next = localList.map((a) =>
+      a.id === item.id
+        ? {
+            ...a,
+            imageSrc: origSrc,
+            thumbSrc: origThumb,
+            metadata: nextMeta,
+          }
+        : a
+    );
+    await idbSet('artworks', next);
+    return next.find((a) => a.id === item.id);
+  }
+
+  const origImagePath = nextMeta.originalImagePath;
+  const origThumbPath = nextMeta.originalThumbPath || null;
+  delete nextMeta.originalImagePath;
+  delete nextMeta.originalThumbPath;
+
+  const { data, error } = await supabase
+    .from('artworks')
+    .update({
+      image_path: origImagePath,
+      thumb_path: origThumbPath,
+      metadata: nextMeta,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', item.id)
+    .select()
+    .single();
+  if (error) throw error;
+
+  const studioPaths = [item.imagePath, item.thumbPath].filter(
+    (p) => p && !/^(https?:|data:|\/)/i.test(p) && p !== origImagePath && p !== origThumbPath
+  );
+  if (studioPaths.length) {
+    supabase.storage.from(BUCKET).remove(studioPaths).catch(() => {});
+  }
+
   return mapCloudRow(data);
 }
 
@@ -554,7 +1078,12 @@ export async function deleteArtworkRecord(item, localList) {
   const { error } = await supabase.from('artworks').delete().eq('id', item.id);
   if (error) throw error;
 
-  const paths = [item.imagePath, item.thumbPath].filter((p) => p && !/^(https?:|data:|\/)/i.test(p));
+  const anglePaths = (item.metadata?.angles || []).flatMap((a) => [a.path, a.thumbPath]);
+  const modelPath = item.metadata?.model3d?.path || null;
+  const origPaths = [item.metadata?.originalImagePath, item.metadata?.originalThumbPath];
+  const paths = [...new Set([item.imagePath, item.thumbPath, modelPath, ...origPaths, ...anglePaths])].filter(
+    (p) => p && !/^(https?:|data:|\/)/i.test(p)
+  );
   if (paths.length) {
     await supabase.storage.from(BUCKET).remove(paths);
   }
@@ -577,7 +1106,7 @@ export async function saveLocalArtworksList(artworks) {
 }
 
 // ---------------------------------------------------------------------------
-// Google Drive Folder Sync Client (via Vercel Serverless /api/drive-*)
+// Google Drive Folder Sync & 3D Reconstruction Clients (Vercel Serverless /api/*)
 // ---------------------------------------------------------------------------
 
 async function getCuratorAuthHeaders() {
@@ -621,4 +1150,184 @@ export async function fetchDriveFileBytes(fileId, mode = 'media') {
   const blob = await res.blob();
   return blob;
 }
+
+export async function start3DModelGeneration(imageUrls, quality = 'rodin-pro') {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(await getCuratorAuthHeaders()),
+  };
+  const res = await fetch('/api/generate-3d', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ action: 'start', imageUrls, quality }),
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    const err = new Error(
+      '3D reconstruction endpoint (/api/generate-3d) runs on your deployed Vercel site. You can also upload a .glb file directly from Scaniverse or Polycam!'
+    );
+    err.code = 'API_UNAVAILABLE';
+    throw err;
+  }
+
+  const body = await res.json();
+  if (!res.ok) {
+    const err = new Error(body?.error || `Could not start 3D reconstruction (HTTP ${res.status})`);
+    err.code = body?.code || 'GEN3D_ERROR';
+    throw err;
+  }
+  return body;
+}
+
+export async function poll3DModelGeneration(statusUrl, responseUrl) {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(await getCuratorAuthHeaders()),
+  };
+  const res = await fetch('/api/generate-3d', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ action: 'status', statusUrl, responseUrl }),
+  });
+
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(body?.error || `Could not check 3D job status (HTTP ${res.status})`);
+    err.code = body?.code || 'GEN3D_POLL_ERROR';
+    throw err;
+  }
+  return body;
+}
+
+export async function downloadGenerated3DBlob(modelUrl) {
+  // Try direct fetch from fal.media CDN first (supports >4.5 MB high-poly meshes)
+  try {
+    const directRes = await fetch(modelUrl, { mode: 'cors' });
+    if (directRes.ok) {
+      return await directRes.blob();
+    }
+  } catch {
+    // Fall back to small-file server proxy below
+  }
+
+  const headers = await getCuratorAuthHeaders();
+  const params = new URLSearchParams({ action: 'download', url: modelUrl });
+  const res = await fetch(`/api/generate-3d?${params.toString()}`, { headers });
+  if (!res.ok) {
+    const msg = await res.text().catch(() => '');
+    throw new Error(msg || `Could not download generated 3D .glb file (HTTP ${res.status})`);
+  }
+  return res.blob();
+}
+
+export async function persistGenerated3DModel(artworkId, year, modelUrl, info = {}) {
+  const fileName = info.fileName || 'model.glb';
+  const source = info.source || 'fal-ai/hyper3d/rodin/v2.5';
+  const quality = info.quality || null;
+  const qualityLabel = info.qualityLabel || null;
+  const inputCount = info.inputCount || null;
+  const createdAt = new Date().toISOString();
+
+  // Preferred path on cloud: server-to-server transfer from fal.media -> Supabase Storage.
+  // Bypasses Vercel's 4.5 MB response limit, browser CORS, and client upload bandwidth.
+  if (isCloudConfigured) {
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(await getCuratorAuthHeaders()),
+      };
+      const res = await fetch('/api/generate-3d', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'persist', artworkId, year, modelUrl }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const body = await res.json();
+        if (res.ok && body?.path) {
+          return {
+            path: body.path,
+            url: publicStorageUrl(body.path),
+            source,
+            quality,
+            qualityLabel,
+            fileName,
+            fileSize: body.fileSize || info.fileSize || null,
+            inputCount,
+            createdAt,
+          };
+        }
+        if (body?.code === 'BUCKET_MIME_BLOCKED' || body?.code === 'BUCKET_SIZE_LIMIT') {
+          const err = new Error(body.error || 'Supabase bucket rejected the .glb file.');
+          err.code = body.code;
+          err.fileSize = body.fileSize || info.fileSize || null;
+          throw err;
+        }
+      }
+    } catch (err) {
+      if (err?.code === 'BUCKET_MIME_BLOCKED' || err?.code === 'BUCKET_SIZE_LIMIT') {
+        throw err;
+      }
+      // Fall through to direct browser download + upload if server persist timed out or failed
+    }
+  }
+
+  const glbBlob = await downloadGenerated3DBlob(modelUrl);
+  return uploadArtworkModel3D(artworkId, year, glbBlob, {
+    fileName,
+    fileSize: glbBlob.size || info.fileSize || null,
+    source,
+    quality,
+    qualityLabel,
+    inputCount,
+  });
+}
+
+export async function requestStudioCutoutBlob(imageUrl, { sensitivity = 'high' } = {}) {
+  const authHeaders = await getCuratorAuthHeaders();
+  const res = await fetch('/api/studio-backdrop', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ imageUrl, sensitivity }),
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    const err = new Error(
+      'AI background isolation (/api/studio-backdrop) runs on your deployed Vercel site. Using Uniform Mat mode locally.'
+    );
+    err.code = 'API_UNAVAILABLE';
+    throw err;
+  }
+
+  const body = await res.json();
+  if (!res.ok || !body?.cutoutUrl) {
+    const err = new Error(body?.error || `Could not isolate artwork background (HTTP ${res.status}).`);
+    err.code = body?.code || 'CUTOUT_ERROR';
+    throw err;
+  }
+
+  // Fetch transparent cutout PNG directly from fal.media (CORS-enabled), with server proxy fallback
+  try {
+    const directRes = await fetch(body.cutoutUrl, { mode: 'cors' });
+    if (directRes.ok) {
+      return { blob: await directRes.blob(), model: body.model || 'fal-ai/birefnet/v2' };
+    }
+  } catch {
+    // Fall through to proxy
+  }
+
+  const params = new URLSearchParams({ action: 'proxy', url: body.cutoutUrl });
+  const proxyRes = await fetch(`/api/studio-backdrop?${params.toString()}`, { headers: authHeaders });
+  if (!proxyRes.ok) {
+    throw new Error(`Could not download cutout image (HTTP ${proxyRes.status}).`);
+  }
+  return { blob: await proxyRes.blob(), model: body.model || 'fal-ai/birefnet/v2' };
+}
+
+
 

@@ -76,7 +76,7 @@ export async function verifyCuratorRequest(req) {
     };
   }
 
-  return { ok: true, email: rows[0].email };
+  return { ok: true, email: rows[0].email, supabaseUrl, supabaseKey, token };
 }
 
 export function getGoogleDriveApiKey() {

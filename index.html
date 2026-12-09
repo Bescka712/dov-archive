@@ -20,125 +20,198 @@
   <meta name="twitter:image" content="/assets/og-preview.jpg?v=2" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400;1,9..40,500;1,9..40,600;1,9..40,700&family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
 </head>
 <body>
-  <header class="site-header">
-    <div class="container header-inner">
-      <button id="brand-home-btn" class="brand" type="button" aria-label="Return to Exhibition">
-        <svg class="brand-mark" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
-          <line x1="10" y1="1.5" x2="10" y2="18.5" />
-          <line x1="1.5" y1="10" x2="18.5" y2="10" />
-          <circle cx="10" cy="10" r="4.2" />
-        </svg>
-        <span class="brand-name">THE <span id="header-child-name">DOV</span> ARCHIVE</span>
-      </button>
+  <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
-      <nav class="main-nav" aria-label="Archive views">
-        <button id="nav-exhibition" class="nav-link is-active" type="button" data-view="exhibition">Exhibition</button>
-        <button id="nav-index" class="nav-link" type="button" data-view="index">Index</button>
-        <button id="nav-shelves" class="nav-link" type="button" data-view="shelves">Shelves</button>
-        <button id="nav-taxonomy" class="nav-link" type="button" data-view="taxonomy">Taxonomy</button>
-      </nav>
-
-      <div class="header-actions">
-        <button id="open-deposit-btn" class="btn btn-primary" type="button" hidden>+ Deposit</button>
-        <button id="open-settings-btn" class="btn btn-ghost" type="button" hidden>Settings</button>
-        <button id="sign-out-btn" class="btn btn-ghost" type="button" hidden title="Exit Curator Mode">Sign out</button>
-        <button id="share-archive-btn" class="btn btn-ghost" type="button" title="Copy shareable archive link">Share ↗</button>
-        <button id="theme-toggle-btn" class="btn btn-ghost theme-toggle-btn" type="button" aria-label="Toggle color theme" title="Toggle dark / white gallery">
-          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-            <circle cx="10" cy="10" r="7.2" />
-            <path d="M10 2.8A7.2 7.2 0 0 0 10 17.2Z" fill="currentColor" stroke="none" />
+  <div class="app-shell">
+    <aside id="festival-sidebar" class="festival-sidebar" aria-label="Archive navigation">
+      <div class="sidebar-top">
+        <button id="brand-home-btn" class="sidebar-wordmark" type="button" aria-label="Return to Exhibition">
+          <span class="sidebar-wordmark-line">THE <span id="header-child-name">DOV</span></span>
+          <span class="sidebar-wordmark-line is-second">
+            <svg class="sidebar-mark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <rect x="2.5" y="2.5" width="19" height="19" rx="6" />
+              <circle cx="12" cy="12" r="4.2" fill="currentColor" stroke="none" />
+            </svg>
+            <span>ARCHIVE</span>
+          </span>
+        </button>
+        <button id="sidebar-collapse-btn" class="sidebar-collapse-btn" type="button" aria-label="Collapse sidebar" title="Collapse sidebar">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M10.5 3.5L6 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </button>
       </div>
-    </div>
-  </header>
 
-  <main>
-    <section class="masthead">
-      <div class="container masthead-grid">
-        <div class="masthead-copy">
-          <div class="masthead-identity">
-            <p id="masthead-kicker" class="masthead-kicker">ARCHIVE · CHILDHOOD WORKS</p>
-            <h1 id="masthead-title" class="masthead-title">The Dov Archive</h1>
-          </div>
-          <div class="masthead-credits">
-            <div class="masthead-credit-col is-bio">
-              <span class="masthead-credit-label">Collection</span>
-              <p id="masthead-subtitle" class="masthead-subtitle">
-                Every drawing, painting, and collage filed under a personal Archival Taxonomy — automatically dated from photo metadata and indexed by age and theme.
-              </p>
-            </div>
-            <div id="masthead-stats" class="masthead-credit-col is-stats"></div>
-          </div>
-        </div>
-        <div id="masthead-curator-cta" class="masthead-drop-hint" hidden>
-          <div style="display:flex;flex-wrap:wrap;gap:1.1rem;align-items:center;justify-content:flex-end;">
-            <button id="masthead-upload-btn" class="editorial-link" type="button">Upload &amp; examine metadata ↗</button>
-            <button id="masthead-drive-btn" class="editorial-link" type="button" style="color:var(--ink-secondary);">Pull from Google Drive ↗</button>
-          </div>
-          <span class="masthead-drop-note">Drop image files anywhere, or sync new art from your shared Drive folder.</span>
-        </div>
-        <div id="masthead-visitor-cta" class="masthead-drop-hint">
-          <span id="archive-mode-badge" class="source-badge">PUBLIC EXHIBITION</span>
-          <span class="masthead-drop-note">Click any artwork to inspect full plate details &amp; story.</span>
-        </div>
+      <div class="sidebar-toggle-pair" role="group" aria-label="Color mode">
+        <button id="theme-day-btn" class="sidebar-half-pill is-active" type="button" data-set-theme="light">Day</button>
+        <button id="theme-night-btn" class="sidebar-half-pill" type="button" data-set-theme="dark">Night</button>
       </div>
-    </section>
 
-    <section id="filter-bar" class="filter-bar" aria-label="Filter and sort catalog">
-      <div class="container filter-bar-inner">
-        <div id="age-tabs" class="age-tabs" role="tablist" aria-label="Filter by age volume"></div>
+      <div class="sidebar-divider" aria-hidden="true"></div>
 
-        <button id="mobile-filter-toggle" class="btn btn-sm mobile-filter-toggle" type="button" aria-expanded="false">
-          Filter &amp; Sort
+      <nav class="sidebar-nav-group" aria-label="Archive views">
+        <button id="nav-exhibition" class="sidebar-pill nav-link is-active" type="button" data-view="exhibition">Exhibition</button>
+        <button id="nav-index" class="sidebar-pill nav-link" type="button" data-view="index">Index</button>
+        <button id="nav-years" class="sidebar-pill nav-link" type="button" data-view="years">Years</button>
+        <button id="nav-taxonomy" class="sidebar-pill nav-link" type="button" data-view="taxonomy">Taxonomy</button>
+      </nav>
+
+      <div class="sidebar-divider" aria-hidden="true"></div>
+
+      <div class="sidebar-nav-group" role="group" aria-label="Exhibition layouts">
+        <button class="sidebar-pill is-layout-active" type="button" data-sidebar-layout="canvas">Canvas</button>
+        <button class="sidebar-pill" type="button" data-sidebar-layout="timeline">Timeline</button>
+        <button class="sidebar-pill" type="button" data-sidebar-layout="editorial">Editorial</button>
+      </div>
+
+      <div class="sidebar-divider" aria-hidden="true"></div>
+
+      <div class="sidebar-nav-group">
+        <button id="open-deposit-btn" class="sidebar-pill is-emerald" type="button" hidden>+ Deposit</button>
+        <button id="open-settings-btn" class="sidebar-pill" type="button" hidden>Settings</button>
+        <button id="share-archive-btn" class="sidebar-pill" type="button" title="Copy shareable archive link">Share Archive ↗</button>
+        <button id="sidebar-curator-btn" class="sidebar-pill" type="button">Curator Sign In</button>
+        <button id="sign-out-btn" class="sidebar-pill" type="button" hidden title="Exit Curator Mode">Sign Out</button>
+      </div>
+
+      <div class="sidebar-bottom">
+        <button id="sidebar-status-pill" class="sidebar-cyan-pill" type="button" data-view-jump="exhibition">
+          <span class="sidebar-cyan-title">EXHIBITION OPEN</span>
+          <span id="sidebar-status-counts" class="sidebar-cyan-sub">LOADING ARCHIVE…</span>
         </button>
+      </div>
+    </aside>
 
-        <div id="filter-controls" class="filter-controls">
-          <select id="subject-filter" class="filter-select" aria-label="Filter by subject class"></select>
-          <select id="sort-select" class="filter-select" aria-label="Sort artworks">
-            <option value="date-desc">Newest first</option>
-            <option value="date-asc">Oldest first</option>
-            <option value="color">By color spectrum</option>
-            <option value="random">Shuffle order</option>
-            <option value="call-asc">Call No. ↑ (000→999)</option>
-            <option value="call-desc">Call No. ↓ (999→000)</option>
-          </select>
-          <input id="search-input" class="filter-search" type="search" placeholder="Search archive…" aria-label="Search artworks" />
+    <div class="app-main-wrap">
+      <header class="site-header">
+        <div class="container header-inner">
+          <div class="header-left">
+            <button id="sidebar-open-btn" class="btn btn-sm sidebar-menu-pill" type="button" aria-label="Toggle menu sidebar" aria-controls="festival-sidebar" aria-expanded="true">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <line x1="2.5" y1="4.5" x2="13.5" y2="4.5" stroke-linecap="round" />
+                <line x1="2.5" y1="8" x2="13.5" y2="8" stroke-linecap="round" />
+                <line x1="2.5" y1="11.5" x2="13.5" y2="11.5" stroke-linecap="round" />
+              </svg>
+              <span>Menu</span>
+            </button>
+            <button id="topbar-home-btn" class="brand topbar-brand" type="button" aria-label="Return to Exhibition">
+              <svg class="brand-mark" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <line x1="10" y1="1.5" x2="10" y2="18.5" />
+                <line x1="1.5" y1="10" x2="18.5" y2="10" />
+                <circle cx="10" cy="10" r="4.2" />
+              </svg>
+              <span class="brand-name">THE <span id="topbar-child-name">DOV</span> ARCHIVE</span>
+            </button>
+          </div>
+
+          <nav class="main-nav" aria-label="Archive views">
+            <button id="topbar-nav-exhibition" class="nav-link is-active" type="button" data-view="exhibition">Exhibition</button>
+            <button id="topbar-nav-index" class="nav-link" type="button" data-view="index">Index</button>
+            <button id="topbar-nav-years" class="nav-link" type="button" data-view="years">Years</button>
+            <button id="topbar-nav-taxonomy" class="nav-link" type="button" data-view="taxonomy">Taxonomy</button>
+          </nav>
+
+          <div class="header-actions">
+            <button id="topbar-deposit-btn" class="btn btn-primary btn-sm" type="button" hidden>+ Deposit</button>
+            <button id="topbar-share-btn" class="btn btn-ghost btn-sm" type="button" title="Copy shareable archive link">Share ↗</button>
+            <button id="theme-toggle-btn" class="btn btn-ghost theme-toggle-btn" type="button" aria-label="Toggle color theme" title="Toggle Day / Night gallery">
+              <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <circle cx="10" cy="10" r="7.2" />
+                <path d="M10 2.8A7.2 7.2 0 0 0 10 17.2Z" fill="currentColor" stroke="none" />
+              </svg>
+            </button>
+          </div>
         </div>
-      </div>
-    </section>
+      </header>
 
-    <div id="app-view-container" class="container app-view-container">
-      <div id="cosmos-dock" class="cosmos-float-dock" hidden>
-        <div class="cosmos-dock-row">
-          <div id="cosmos-dock-views" class="cosmos-pill-group is-glass" role="group" aria-label="Homepage view"></div>
-          <label class="cosmos-search-pill is-glass" aria-label="Search artworks">
-            <svg class="cosmos-search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-              <circle cx="7" cy="7" r="4.8" />
-              <line x1="10.7" y1="10.7" x2="14" y2="14" stroke-linecap="round" />
-            </svg>
-            <input id="cosmos-search-input" class="cosmos-search-input" type="search" placeholder="Search works…" />
-          </label>
-          <div id="cosmos-dock-sort" class="cosmos-pill-group is-glass" role="group" aria-label="Sort artworks"></div>
+      <main>
+        <section class="masthead">
+          <div class="container masthead-grid">
+            <div class="masthead-copy">
+              <div class="masthead-identity">
+                <p id="masthead-kicker" class="masthead-kicker">ARCHIVE · CHILDHOOD WORKS</p>
+                <h1 id="masthead-title" class="masthead-title"><span class="masthead-brand-text">THE DOV <em class="masthead-archive-italic">ARCHIVE</em></span></h1>
+              </div>
+              <div class="masthead-credits">
+                <div class="masthead-credit-col is-bio">
+                  <span class="masthead-credit-label">Collection</span>
+                  <p id="masthead-subtitle" class="masthead-subtitle">
+                    Every drawing, painting, and collage filed under a personal Archival Taxonomy — automatically dated from photo metadata and indexed by age and theme.
+                  </p>
+                </div>
+                <div id="masthead-stats" class="masthead-credit-col is-stats"></div>
+              </div>
+            </div>
+            <div id="masthead-curator-cta" class="masthead-drop-hint" hidden>
+              <div style="display:flex;flex-wrap:wrap;gap:1.1rem;align-items:center;justify-content:flex-end;">
+                <button id="masthead-upload-btn" class="editorial-link" type="button">Upload &amp; examine metadata ↗</button>
+                <button id="masthead-drive-btn" class="editorial-link" type="button" style="color:var(--ink-secondary);">Pull from Google Drive ↗</button>
+              </div>
+              <span class="masthead-drop-note">Drop image files anywhere, or sync new art from your shared Drive folder.</span>
+            </div>
+            <div id="masthead-visitor-cta" class="masthead-drop-hint">
+              <span id="archive-mode-badge" class="source-badge">PUBLIC EXHIBITION</span>
+              <span class="masthead-drop-note">Click any artwork to inspect full plate details &amp; story.</span>
+            </div>
+          </div>
+        </section>
+
+        <section id="filter-bar" class="filter-bar" aria-label="Filter and sort catalog">
+          <div class="container filter-bar-inner">
+            <div id="age-tabs" class="age-tabs" role="tablist" aria-label="Filter by age volume"></div>
+
+            <button id="mobile-filter-toggle" class="btn btn-sm mobile-filter-toggle" type="button" aria-expanded="false">
+              Filter &amp; Sort
+            </button>
+
+            <div id="filter-controls" class="filter-controls">
+              <select id="subject-filter" class="filter-select" aria-label="Filter by subject class"></select>
+              <select id="sort-select" class="filter-select" aria-label="Sort artworks">
+                <option value="date-desc">Newest first</option>
+                <option value="date-asc">Oldest first</option>
+                <option value="color">By color spectrum</option>
+                <option value="random">Shuffle order</option>
+                <option value="call-asc">Call No. ↑ (000→999)</option>
+                <option value="call-desc">Call No. ↓ (999→000)</option>
+              </select>
+              <input id="search-input" class="filter-search" type="search" placeholder="Search archive…" aria-label="Search artworks" />
+            </div>
+          </div>
+        </section>
+
+        <div id="app-view-container" class="container app-view-container">
+          <div id="cosmos-dock" class="cosmos-float-dock" hidden>
+            <div class="cosmos-dock-row">
+              <div id="cosmos-dock-views" class="cosmos-pill-group is-glass" role="group" aria-label="Homepage view"></div>
+              <label class="cosmos-search-pill is-glass" aria-label="Search artworks">
+                <svg class="cosmos-search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.8" />
+                  <line x1="10.7" y1="10.7" x2="14" y2="14" stroke-linecap="round" />
+                </svg>
+                <input id="cosmos-search-input" class="cosmos-search-input" type="search" placeholder="Search works…" />
+              </label>
+              <div id="cosmos-dock-sort" class="cosmos-pill-group is-glass" role="group" aria-label="Sort artworks"></div>
+            </div>
+            <div id="cosmos-dock-sub" class="cosmos-dock-sub"></div>
+          </div>
+          <div id="app-view"></div>
         </div>
-        <div id="cosmos-dock-sub" class="cosmos-dock-sub"></div>
-      </div>
-      <div id="app-view"></div>
-    </div>
-  </main>
+      </main>
 
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <span id="footer-colophon">The Dov Archive · Curated family collection</span>
-      <div style="display:flex;align-items:center;gap:1.15rem;flex-wrap:wrap;">
-        <span id="footer-taxonomy-rule">ARC · [Age·Subject].[YYMM]-[Seq]</span>
-        <button id="footer-curator-btn" class="footer-link" type="button">Curator Sign In</button>
-      </div>
+      <footer class="site-footer">
+        <div class="container footer-inner">
+          <span id="footer-colophon">The Dov Archive · Curated family collection</span>
+          <div style="display:flex;align-items:center;gap:1.15rem;flex-wrap:wrap;">
+            <span id="footer-taxonomy-rule">ARC · [Age·Subject].[YYMM]-[Seq]</span>
+            <button id="footer-curator-btn" class="footer-link" type="button">Curator Sign In</button>
+          </div>
+        </div>
+      </footer>
     </div>
-  </footer>
+  </div>
 
   <!-- Floating Hover Preview for Index Ledger -->
   <div id="floating-preview" class="floating-preview" aria-hidden="true">
@@ -193,6 +266,7 @@
       <div class="drawer-body">
         <!-- Panel 1: Direct File Upload & Review Queue -->
         <div id="deposit-panel-files" class="settings-panel">
+          <div id="deposit-backdrop-bar"></div>
           <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose or drop artwork image files">
             <input id="file-input" class="sr-only" type="file" multiple accept="image/*,.heic,.heif" />
             <p class="dropzone-title">Drop photos of artwork here, or browse</p>
