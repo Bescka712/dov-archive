@@ -375,16 +375,28 @@ function renderChrome() {
   const span = years.length
     ? years[0] === years[years.length - 1]
       ? years[0]
-      : `${years[0]} – ${years[years.length - 1]}`
+      : `${years[0]}–${years[years.length - 1]}`
     : 'OPEN';
   const volumes = new Set(indexed.map((x) => x.ageClass.code)).size;
-  const plateWord = indexed.length === 1 ? 'PLATE' : 'PLATES';
   const volWord = volumes === 1 ? 'VOLUME' : 'VOLUMES';
+  const soldCount = indexed.filter((x) => x.acquisition?.sold).length;
+  const availCount = Math.max(0, indexed.length - soldCount);
+  const indexNum = `#${String(indexed.length).padStart(3, '0')}`;
 
   document.getElementById('masthead-kicker').textContent =
-    `CATALOG OF CHILDHOOD WORKS · ${span} · ${indexed.length} ${plateWord} · ${volumes} AGE ${volWord}`;
-  document.getElementById('masthead-title').innerHTML = `The ${esc(name)} <em>Archive</em>`;
+    `ARCHIVE · ${span} · ${volumes} AGE ${volWord}`;
+  document.getElementById('masthead-title').innerHTML =
+    `<span class="masthead-index-num">${esc(indexNum)}</span><span class="masthead-arrow" aria-hidden="true">→</span><span class="masthead-brand-text">The ${esc(name)} Archive</span>`;
   document.getElementById('masthead-subtitle').textContent = state.profile.subtitle;
+
+  const statsEl = document.getElementById('masthead-stats');
+  if (statsEl) {
+    statsEl.innerHTML = `
+      <span class="masthead-credit-label">Index</span>
+      <span class="masthead-credit-val">${indexed.length} ${indexed.length === 1 ? 'Work' : 'Works'} · ${span}</span>
+      <span class="masthead-credit-val"><span class="sold-dot" aria-hidden="true"></span>${soldCount} Acquired · ${availCount} Available</span>
+    `;
+  }
   document.getElementById('footer-taxonomy-rule').textContent =
     `${state.taxonomy.codePrefix} · [Age·Subject].[YYMM]-[Seq]`;
 
@@ -2751,7 +2763,7 @@ function renderLightbox() {
                   <button class="btn btn-sm btn-danger" type="button" data-confirm-delete="${esc(item.id)}">Confirm delete</button>
                   <button class="btn btn-sm" type="button" data-cancel-delete>Cancel</button>
                 </div>`
-              : `<button class="btn btn-sm btn-ghost" style="color:var(--accent);" type="button" data-ask-delete="${esc(item.id)}">Delete</button>`
+              : `<button class="btn btn-sm btn-ghost" style="color:var(--danger);" type="button" data-ask-delete="${esc(item.id)}">Delete</button>`
             : ''
         }
       </div>
@@ -3144,16 +3156,16 @@ function bindEvents() {
     copyText(plateShareUrl(null), `Copied link to The ${state.profile.childName} Archive.`);
   });
 
-  const savedTheme = localStorage.getItem('archive_theme');
-  if (savedTheme === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+  const savedTheme = localStorage.getItem('archive_theme_v2');
+  if (savedTheme === 'light') document.documentElement.setAttribute('data-theme', 'light');
   document.getElementById('theme-toggle-btn').addEventListener('click', () => {
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    if (isDark) {
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    if (isLight) {
       document.documentElement.removeAttribute('data-theme');
-      localStorage.setItem('archive_theme', 'light');
+      localStorage.setItem('archive_theme_v2', 'dark');
     } else {
-      document.documentElement.setAttribute('data-theme', 'dark');
-      localStorage.setItem('archive_theme', 'dark');
+      document.documentElement.setAttribute('data-theme', 'light');
+      localStorage.setItem('archive_theme_v2', 'light');
     }
   });
 
