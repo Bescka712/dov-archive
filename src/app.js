@@ -379,22 +379,21 @@ function renderChrome() {
     : 'OPEN';
   const volumes = new Set(indexed.map((x) => x.ageClass.code)).size;
   const volWord = volumes === 1 ? 'VOLUME' : 'VOLUMES';
+  const workWord = indexed.length === 1 ? 'WORK' : 'WORKS';
   const soldCount = indexed.filter((x) => x.acquisition?.sold).length;
   const availCount = Math.max(0, indexed.length - soldCount);
-  const indexNum = `#${String(indexed.length).padStart(3, '0')}`;
 
   document.getElementById('masthead-kicker').textContent =
-    `ARCHIVE · ${span} · ${volumes} AGE ${volWord}`;
+    `EXHIBITION · ${span} · ${volumes} AGE ${volWord}`;
   document.getElementById('masthead-title').innerHTML =
-    `<span class="masthead-index-num">${esc(indexNum)}</span><span class="masthead-arrow" aria-hidden="true">→</span><span class="masthead-brand-text">The ${esc(name)} Archive</span>`;
+    `<span class="masthead-brand-text">THE ${esc(name.toUpperCase())} ARCHIVE</span><span class="masthead-count-pill">${indexed.length} ${workWord}</span>`;
   document.getElementById('masthead-subtitle').textContent = state.profile.subtitle;
 
   const statsEl = document.getElementById('masthead-stats');
   if (statsEl) {
     statsEl.innerHTML = `
-      <span class="masthead-credit-label">Index</span>
-      <span class="masthead-credit-val">${indexed.length} ${indexed.length === 1 ? 'Work' : 'Works'} · ${span}</span>
-      <span class="masthead-credit-val"><span class="sold-dot" aria-hidden="true"></span>${soldCount} Acquired · ${availCount} Available</span>
+      <span class="festival-status-pill is-open">${availCount} AVAILABLE</span>
+      <span class="festival-status-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>${soldCount} SOLD</span>
     `;
   }
   document.getElementById('footer-taxonomy-rule').textContent =
@@ -3156,16 +3155,16 @@ function bindEvents() {
     copyText(plateShareUrl(null), `Copied link to The ${state.profile.childName} Archive.`);
   });
 
-  const savedTheme = localStorage.getItem('archive_theme_v2');
-  if (savedTheme === 'light') document.documentElement.setAttribute('data-theme', 'light');
+  const savedTheme = localStorage.getItem('archive_theme_v3');
+  if (savedTheme === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
   document.getElementById('theme-toggle-btn').addEventListener('click', () => {
-    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-    if (isLight) {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    if (isDark) {
       document.documentElement.removeAttribute('data-theme');
-      localStorage.setItem('archive_theme_v2', 'dark');
+      localStorage.setItem('archive_theme_v3', 'light');
     } else {
-      document.documentElement.setAttribute('data-theme', 'light');
-      localStorage.setItem('archive_theme_v2', 'light');
+      document.documentElement.setAttribute('data-theme', 'dark');
+      localStorage.setItem('archive_theme_v3', 'dark');
     }
   });
 
