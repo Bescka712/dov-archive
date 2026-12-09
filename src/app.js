@@ -5,6 +5,7 @@ import {
   MEDIUM_OPTIONS,
   assignCallNumbers,
   extractDriveFolderId,
+  extractPigmentPalette,
   formatFileSize,
   formatLongDate,
   formatShortDate,
@@ -20,12 +21,15 @@ import {
   createArtworkRecord,
   deleteArtworkRecord,
   fetchDriveFileBytes,
+  getArtworkFrames,
   getAuthSession,
   isCloudConfigured,
   listGoogleDriveFolder,
   loadArchive,
   onAuthChange,
   reassignSubjectInStore,
+  removeArtworkAngleFiles,
+  replaceArtworkPrimaryImage,
   resolveAuthFromSession,
   saveLocalArtworksList,
   saveSettingsAndTaxonomy,
@@ -33,7 +37,15 @@ import {
   signInWithPassword,
   signOutCurator,
   updateArtworkRecord,
+  uploadArtworkAngle,
 } from './storage.js';
+import {
+  STUDIO_PRESETS,
+  getStudioImageStyle,
+  hasCustomStudioSettings,
+  normalizeStudioSettings,
+  runStudioPolishOnImage,
+} from './studio.js';
 
 // ============================================================================
 // Application State
@@ -74,9 +86,16 @@ const state = {
   driveThumbLoading: new Set(),
   lightboxId: null,
   lightboxEditing: false,
+  lightboxAngleIdx: 0,
+  lightboxAutoSpin: false,
+  lightboxStudioDraft: null,
+  lightboxAnglesBusy: false,
+  lightboxBakeBusy: false,
   confirmDeleteId: null,
   inquiryId: null,
 };
+
+let turntableSpinTimer = null;
 
 // ============================================================================
 // Helpers & Derived Selectors
@@ -97,6 +116,19 @@ function esc(str) {
 
 function uid(prefix = 'q') {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function studioImgAttrs(item, studioOverride = null) {
+  const st = getStudioImageStyle(studioOverride || item?.metadata?.studio);
+  const cls = `studio-plate-img${st.hasTransform ? ' has-studio-transform' : ''}`;
+  const styleAttr = st.cssText ? ` style="${esc(st.cssText)}"` : '';
+  return `class="${cls}"${styleAttr}`;
+}
+
+function render360Badge(item, extraClass = '') {
+  const frames = getArtworkFrames(item);
+  if (frames.length <= 1) return '';
+  return `<span class="badge-360${extraClass ? ` ${extraClass}` : ''}" title="${frames.length} interactive 360° angles — click to rotate"><span class="badge-360-icon" aria-hidden="true">↻</span>360°</span>`;
 }
 
 function hashSeed(str) {
@@ -660,7 +692,9 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
     >
       <div class="cosmos-plate-media protected-media">
         ${item.favorite ? '<span class="cosmos-star" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
+        ${render360Badge(item, 'is-corner-tr')}
         <img
+          ${studioImgAttrs(item)}
           src="${esc(imgSrc)}"
           alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}"
           ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''}
@@ -1073,7 +1107,8 @@ function renderExhibitionView(items) {
               <div class="plate-col">
                 <figure class="plate-frame" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button" aria-label="Inspect ${esc(item.title)}">
                   <div class="plate-img-wrap protected-media">
-                    <img src="${esc(item.imageSrc)}" alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}" ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''} draggable="false" decoding="async" />
+                    ${render360Badge(item, 'is-corner-tl')}
+                    <img ${studioImgAttrs(item)} src="${esc(item.imageSrc)}" alt="${esc(item.title)} — ${esc(item.call.subjectLabel)}, ${esc(item.age.label)}" ${item.metadata?.width && item.metadata?.height ? `width="${item.metadata.width}" height="${item.metadata.height}"` : ''} draggable="false" decoding="async" />
                     <span class="img-protect-shield" aria-hidden="true"></span>
                   </div>
                   <figcaption class="plate-caption-bar">
@@ -1203,9 +1238,9 @@ function renderIndexView(items) {
                 </td>
                 <td>
                   <div class="ledger-title-cell">
-                    <img class="ledger-mini-thumb" src="${esc(item.thumbSrc || item.imageSrc)}" alt="" draggable="false" decoding="async" />
+                    <img class="ledger-mini-thumb studio-plate-img" style="${esc(getStudioImageStyle(item.metadata?.studio).cssText)}" src="${esc(item.thumbSrc || item.imageSrc)}" alt="" draggable="false" decoding="async" />
                     <div>
-                      <div class="ledger-title">${esc(item.title)}</div>
+                      <div class="ledger-title">${esc(item.title)} ${getArtworkFrames(item).length > 1 ? '<span class="badge-360 is-inline">↻ 360°</span>' : ''}</div>
                       <div class="ledger-sub">${esc(item.call.subjectLabel)}${item.medium ? ` · ${esc(item.medium)}` : ''}</div>
                     </div>
                   </div>
@@ -1294,7 +1329,8 @@ function renderYearsView(items) {
                 (item) => `
                 <article class="shelf-card" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button">
                   <div class="shelf-card-mat protected-media">
-                    <img src="${esc(item.thumbSrc || item.imageSrc)}" alt="${esc(item.title)}" draggable="false" decoding="async" />
+                    ${render360Badge(item, 'is-corner-tr')}
+                    <img ${studioImgAttrs(item)} src="${esc(item.thumbSrc || item.imageSrc)}" alt="${esc(item.title)}" draggable="false" decoding="async" />
                     <span class="img-protect-shield" aria-hidden="true"></span>
                   </div>
                   <div class="shelf-card-meta">
@@ -1768,6 +1804,159 @@ function closeDepositDrawer() {
   el.setAttribute('aria-hidden', 'true');
 }
 
+async function rebuildIntakeVisuals(item) {
+  if (!item || !item.previewable) return;
+  const s = item.studio || { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0 };
+  item.studioBusy = true;
+  renderIntakeQueue();
+  try {
+    if (!s.autoPolished && !s.rotate90 && !s.trim && item.rawVisuals) {
+      item.imageSrc = item.rawVisuals.imageSrc;
+      item.thumbDataUrl = item.rawVisuals.thumbDataUrl;
+      item.fullBlob = item.rawVisuals.fullBlob;
+      item.thumbBlob = item.rawVisuals.thumbBlob;
+      item.palette = item.rawVisuals.palette;
+      item.metadata.width = item.rawVisuals.width;
+      item.metadata.height = item.rawVisuals.height;
+    } else {
+      const src = item.origFile || item.rawVisuals?.imageSrc || item.imageSrc;
+      const out = await runStudioPolishOnImage(src, {
+        autoBalance: Boolean(s.autoPolished),
+        rotate90: s.rotate90 || 0,
+        trim: s.trim || 0,
+      });
+      item.imageSrc = out.dataUrl;
+      item.thumbDataUrl = out.thumbDataUrl;
+      item.fullBlob = out.fullBlob;
+      item.thumbBlob = out.thumbBlob;
+      item.metadata.width = out.width;
+      item.metadata.height = out.height;
+      if (out.canvas) {
+        const pal = extractPigmentPalette(out.canvas, 5);
+        if (pal.length) item.palette = pal;
+      }
+    }
+
+    // Keep attached 3D angles cohesively studio-balanced when Auto Studio Polish is toggled
+    if (Array.isArray(item.angles) && item.angles.length) {
+      for (const ang of item.angles) {
+        if (Boolean(ang.autoPolished) === Boolean(s.autoPolished)) continue;
+        if (!s.autoPolished && ang.rawVisuals) {
+          ang.imageSrc = ang.rawVisuals.imageSrc;
+          ang.thumbDataUrl = ang.rawVisuals.thumbDataUrl;
+          ang.fullBlob = ang.rawVisuals.fullBlob;
+          ang.thumbBlob = ang.rawVisuals.thumbBlob;
+          ang.autoPolished = false;
+        } else if (ang.origFile || ang.rawVisuals?.imageSrc) {
+          const out = await runStudioPolishOnImage(ang.origFile || ang.rawVisuals.imageSrc, {
+            autoBalance: Boolean(s.autoPolished),
+            rotate90: 0,
+            trim: s.trim || 0,
+          });
+          ang.imageSrc = out.dataUrl;
+          ang.thumbDataUrl = out.thumbDataUrl;
+          ang.fullBlob = out.fullBlob;
+          ang.thumbBlob = out.thumbBlob;
+          ang.autoPolished = Boolean(s.autoPolished);
+        }
+      }
+    }
+  } catch (err) {
+    showToast(err?.message || 'Could not apply studio polish to this image.');
+  } finally {
+    item.studioBusy = false;
+    renderIntakeQueue();
+  }
+}
+
+async function addAnglesToIntakeItem(queueId, fileList) {
+  const item = state.intakeQueue.find((x) => x.queueId === queueId);
+  if (!item) return;
+  const files = Array.from(fileList || []).filter(
+    (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|avif|gif)$/i.test(f.name)
+  );
+  if (!files.length) return;
+
+  item.studioBusy = true;
+  renderIntakeQueue();
+  const autoPol = Boolean(item.studio?.autoPolished);
+  const trimPct = Number(item.studio?.trim || 0);
+
+  try {
+    for (const file of files) {
+      const visuals = await processImageVisuals(file, 2000, 640);
+      if (!visuals.previewable) continue;
+      const rawVisuals = {
+        imageSrc: visuals.dataUrl,
+        thumbDataUrl: visuals.thumbDataUrl,
+        fullBlob: visuals.fullBlob,
+        thumbBlob: visuals.thumbBlob,
+      };
+      let finalVis = rawVisuals;
+      if (autoPol || trimPct > 0) {
+        const polished = await runStudioPolishOnImage(file, { autoBalance: autoPol, trim: trimPct });
+        finalVis = {
+          imageSrc: polished.dataUrl,
+          thumbDataUrl: polished.thumbDataUrl,
+          fullBlob: polished.fullBlob,
+          thumbBlob: polished.thumbBlob,
+        };
+      }
+      if (!Array.isArray(item.angles)) item.angles = [];
+      item.angles.push({
+        id: uid('ang'),
+        label: `Angle ${item.angles.length + 2}`,
+        origFile: file,
+        rawVisuals,
+        autoPolished: autoPol,
+        ...finalVis,
+      });
+    }
+    if (item.medium === 'Tempera & Acrylic') item.medium = 'Clay & 3D Object';
+    showToast(`Added ${files.length} 3D ${files.length === 1 ? 'angle' : 'angles'} — ready for 360° rotation.`);
+  } catch (err) {
+    showToast(err?.message || 'Could not load extra 3D angles.');
+  } finally {
+    item.studioBusy = false;
+    renderIntakeQueue();
+  }
+}
+
+function combineIntakeQueueInto3D() {
+  if (state.intakeQueue.length < 2) return;
+  const [primary, ...rest] = state.intakeQueue;
+  if (!Array.isArray(primary.angles)) primary.angles = [];
+  for (const r of rest) {
+    if (r.previewable && r.imageSrc) {
+      primary.angles.push({
+        id: uid('ang'),
+        label: `Angle ${primary.angles.length + 2}`,
+        origFile: r.origFile || null,
+        rawVisuals: r.rawVisuals || {
+          imageSrc: r.imageSrc,
+          thumbDataUrl: r.thumbDataUrl,
+          fullBlob: r.fullBlob,
+          thumbBlob: r.thumbBlob,
+        },
+        autoPolished: Boolean(r.studio?.autoPolished),
+        imageSrc: r.imageSrc,
+        thumbDataUrl: r.thumbDataUrl,
+        fullBlob: r.fullBlob,
+        thumbBlob: r.thumbBlob,
+      });
+    }
+    if (Array.isArray(r.angles) && r.angles.length) {
+      for (const a of r.angles) {
+        primary.angles.push({ ...a, label: `Angle ${primary.angles.length + 2}` });
+      }
+    }
+  }
+  if (primary.medium === 'Tempera & Acrylic') primary.medium = 'Clay & 3D Object';
+  state.intakeQueue = [primary];
+  renderIntakeQueue();
+  showToast(`Combined ${1 + primary.angles.length} angles into one rotatable 360° piece.`);
+}
+
 async function handleIncomingFiles(fileList) {
   if (!state.auth.isCurator) return;
   const files = Array.from(fileList || []).filter(
@@ -1786,6 +1975,8 @@ async function handleIncomingFiles(fileList) {
     const ab = await file.arrayBuffer();
     const meta = parseImageBuffer(ab, file.name, file.lastModified, file.type);
     const visuals = await processImageVisuals(file, 2000, 640);
+    const width = visuals.naturalWidth || meta.width;
+    const height = visuals.naturalHeight || meta.height;
 
     state.intakeQueue.push({
       queueId: uid('q'),
@@ -1799,23 +1990,36 @@ async function handleIncomingFiles(fileList) {
       customSold: 'available',
       story: meta.embeddedDescription || '',
       tagsText: '',
+      origFile: file,
+      rawVisuals: {
+        imageSrc: visuals.dataUrl,
+        thumbDataUrl: visuals.thumbDataUrl,
+        fullBlob: visuals.fullBlob,
+        thumbBlob: visuals.thumbBlob,
+        palette: visuals.palette,
+        width,
+        height,
+      },
       imageSrc: visuals.dataUrl,
       thumbDataUrl: visuals.thumbDataUrl,
       fullBlob: visuals.fullBlob,
       thumbBlob: visuals.thumbBlob,
       previewable: visuals.previewable,
       palette: visuals.palette,
+      studio: { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0 },
+      studioBusy: false,
+      angles: [],
       showRaw: false,
       metadata: {
         ...meta,
-        width: visuals.naturalWidth || meta.width,
-        height: visuals.naturalHeight || meta.height,
+        width,
+        height,
       },
     });
   }
 
   renderIntakeQueue();
-  showToast(`Examined ${files.length} ${files.length === 1 ? 'image' : 'images'} — review dates & call numbers.`);
+  showToast(`Examined ${files.length} ${files.length === 1 ? 'image' : 'images'} — review dates, studio polish & 3D angles.`);
 }
 
 async function runSampleExifTest() {
@@ -1861,7 +2065,21 @@ function renderIntakeQueue() {
   const subjects = getSortedSubjects();
   const assignedPrefixes = [];
 
+  const combineBanner =
+    state.intakeQueue.length >= 2
+      ? `
+        <div class="intake-combine-banner">
+          <div>
+            <strong>Uploading multiple angles of a 3D piece?</strong>
+            <span>Merge all ${state.intakeQueue.length} queued photos into one interactive 360° rotatable artwork.</span>
+          </div>
+          <button id="combine-3d-queue-btn" class="btn btn-sm is-cyan-cta" type="button">↻ Combine into 360° piece</button>
+        </div>
+      `
+      : '';
+
   container.innerHTML =
+    combineBanner +
     state.intakeQueue
       .map((item) => {
         const preview = previewCallNumber(
@@ -1877,9 +2095,102 @@ function renderIntakeQueue() {
         const confClass =
           item.metadata.dateConfidence === 'high' ? 'is-high' : item.metadata.dateConfidence === 'medium' ? 'is-medium' : '';
 
+        const studio = item.studio || { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0 };
+        const studioCss = getStudioImageStyle({ preset: studio.preset }).cssText;
+        const angles = Array.isArray(item.angles) ? item.angles : [];
+        const totalAngles = 1 + angles.length;
+
         const thumbHtml = item.previewable
-          ? `<img class="intake-thumb" src="${esc(item.thumbDataUrl || item.imageSrc)}" alt="" />`
+          ? `<div class="intake-thumb-wrap">
+               <img class="intake-thumb studio-plate-img" style="${esc(studioCss)}" src="${esc(item.thumbDataUrl || item.imageSrc)}" alt="" />
+               ${totalAngles > 1 ? `<span class="badge-360 is-mini">↻ ${totalAngles}</span>` : ''}
+             </div>`
           : `<div class="intake-thumb" style="display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:0.68rem;text-align:center;padding:0.4rem;color:var(--ink-muted);">${esc(item.metadata.container)}<br/>EXIF Read</div>`;
+
+        const studioBarHtml = item.previewable
+          ? `
+            <div class="intake-studio-box">
+              <div class="intake-studio-head">
+                <span class="mono edit-acquisition-label">STUDIO POLISH</span>
+                <div class="intake-studio-actions">
+                  <button
+                    type="button"
+                    class="studio-action-pill ${studio.autoPolished ? 'is-active' : ''}"
+                    data-q-polish="${esc(item.queueId)}"
+                    ${item.studioBusy ? 'disabled' : ''}
+                    title="Auto white-balance, brighten paper & level contrast"
+                  >${item.studioBusy ? 'Polishing…' : studio.autoPolished ? '✦ Auto-Polished' : '✦ Auto Studio Polish'}</button>
+                  <button
+                    type="button"
+                    class="studio-action-pill"
+                    data-q-rotate="${esc(item.queueId)}"
+                    ${item.studioBusy ? 'disabled' : ''}
+                    title="Rotate 90° clockwise"
+                  >↻ 90°</button>
+                  <button
+                    type="button"
+                    class="studio-action-pill ${studio.trim > 0 ? 'is-active' : ''}"
+                    data-q-trim="${esc(item.queueId)}"
+                    ${item.studioBusy ? 'disabled' : ''}
+                    title="Cycle edge trim crop to remove messy table borders"
+                  >Trim ${studio.trim || 0}%</button>
+                </div>
+              </div>
+              <div class="studio-preset-strip">
+                ${STUDIO_PRESETS.map(
+                  (p) => `
+                  <button
+                    type="button"
+                    class="studio-preset-pill ${studio.preset === p.id ? 'is-active' : ''}"
+                    data-q-preset="${esc(item.queueId)}"
+                    data-preset-id="${esc(p.id)}"
+                    title="${esc(p.desc)}"
+                  >${esc(p.label)}</button>
+                `
+                ).join('')}
+              </div>
+            </div>
+          `
+          : '';
+
+        const anglesBoxHtml = `
+          <div class="intake-angles-box">
+            <div class="intake-studio-head">
+              <span class="mono edit-acquisition-label">3D TURNTABLE ANGLES · ${totalAngles > 1 ? `${totalAngles} ANGLES (360°)` : 'SINGLE VIEW'}</span>
+              <label class="studio-action-pill is-file-trigger">
+                + Add 3D Angles
+                <input type="file" class="sr-only" multiple accept="image/*,.heic,.heif" data-q-add-angles="${esc(item.queueId)}" />
+              </label>
+            </div>
+            ${
+              angles.length
+                ? `
+              <div class="angle-filmstrip">
+                <div class="angle-chip is-cover">
+                  <img src="${esc(item.thumbDataUrl || item.imageSrc)}" alt="Cover angle" />
+                  <span class="angle-chip-num">1</span>
+                </div>
+                ${angles
+                  .map(
+                    (a, aIdx) => `
+                  <div class="angle-chip">
+                    <img src="${esc(a.thumbDataUrl || a.imageSrc)}" alt="Angle ${aIdx + 2}" />
+                    <span class="angle-chip-num">${aIdx + 2}</span>
+                    <div class="angle-chip-ctrls">
+                      ${aIdx > 0 ? `<button type="button" data-q-move-angle="${esc(item.queueId)}" data-angle-idx="${aIdx}" data-dir="-1" title="Move earlier">‹</button>` : ''}
+                      ${aIdx < angles.length - 1 ? `<button type="button" data-q-move-angle="${esc(item.queueId)}" data-angle-idx="${aIdx}" data-dir="1" title="Move later">›</button>` : ''}
+                      <button type="button" data-q-del-angle="${esc(item.queueId)}" data-angle-idx="${aIdx}" title="Remove angle">✕</button>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            `
+                : `<p class="edit-acquisition-hint">For 3D sculptures or clay pieces, attach extra photos walked around the piece so visitors can drag to rotate it 360°.</p>`
+            }
+          </div>
+        `;
 
         const candidatesHtml =
           (item.metadata.dateCandidates || []).length > 1
@@ -1923,6 +2234,9 @@ function renderIntakeQueue() {
                 </div>
               </div>
             </div>
+
+            ${studioBarHtml}
+            ${anglesBoxHtml}
 
             <div class="intake-grid">
               <div class="field is-full">
@@ -2032,9 +2346,15 @@ async function commitIntakeQueue() {
       const q = state.intakeQueue[i];
       const parsedPrice = parseUsdPriceInput(q.customPrice || '');
       const soldChoice = q.customSold || 'available';
+      const angleCount = Array.isArray(q.angles) ? q.angles.length : 0;
       statusEl.textContent = isCloudConfigured
-        ? `Uploading ${i + 1} of ${total} to cloud storage…`
+        ? `Uploading ${i + 1} of ${total}${angleCount ? ` (+${angleCount} 3D angles)` : ''} to cloud storage…`
         : `Saving ${i + 1} of ${total}…`;
+
+      const studioMeta =
+        q.studio && (q.studio.preset !== 'museum' || q.studio.autoPolished)
+          ? { preset: q.studio.preset || 'museum', autoPolished: Boolean(q.studio.autoPolished) }
+          : null;
 
       const created = await createArtworkRecord(
         {
@@ -2051,6 +2371,7 @@ async function commitIntakeQueue() {
           thumbDataUrl: q.thumbDataUrl,
           fullBlob: q.fullBlob,
           thumbBlob: q.thumbBlob,
+          angles: q.angles || [],
           palette: q.palette,
           metadata: {
             container: q.metadata.container,
@@ -2068,6 +2389,7 @@ async function commitIntakeQueue() {
             colorSpace: q.metadata.colorSpace,
             orientation: q.metadata.orientation,
             gps: q.metadata.gps,
+            ...(studioMeta ? { studio: studioMeta } : {}),
             ...(parsedPrice.value !== null ? { customPrice: parsedPrice.value } : {}),
             ...(soldChoice === 'sold' ? { customSold: true } : soldChoice === 'available' ? { customSold: false } : {}),
             ...(q.metadata.driveFileId ? { driveFileId: q.metadata.driveFileId } : {}),
@@ -2603,10 +2925,107 @@ function setLightboxScrollLock(locked) {
   document.body.classList.toggle('is-lightbox-open', locked);
 }
 
+function stopTurntableSpin() {
+  if (turntableSpinTimer) {
+    window.clearInterval(turntableSpinTimer);
+    turntableSpinTimer = null;
+  }
+  state.lightboxAutoSpin = false;
+  const spinBtn = document.querySelector('[data-lb-toggle-spin]');
+  if (spinBtn) {
+    spinBtn.classList.remove('is-spinning');
+    spinBtn.innerHTML = `<span aria-hidden="true">↻</span> Spin 360°`;
+  }
+}
+
+function preloadArtworkFrames(frames) {
+  if (!Array.isArray(frames) || frames.length <= 1) return;
+  for (const f of frames) {
+    if (!f?.imageSrc) continue;
+    const pre = new Image();
+    pre.decoding = 'async';
+    pre.src = f.imageSrc;
+  }
+}
+
+function setLightboxAngle(nextIdx, item = null) {
+  const activeItem = item || getIndexedArtworks().find((x) => x.id === state.lightboxId);
+  if (!activeItem) return;
+  const frames = getArtworkFrames(activeItem);
+  if (frames.length <= 1) return;
+  const idx = ((nextIdx % frames.length) + frames.length) % frames.length;
+  state.lightboxAngleIdx = idx;
+  const frame = frames[idx];
+
+  const img = document.getElementById('lb-stage-img');
+  if (img && frame?.imageSrc && img.getAttribute('src') !== frame.imageSrc) {
+    img.src = frame.imageSrc;
+  }
+
+  const deg = Math.round((idx / frames.length) * 360);
+  const readout = document.getElementById('lb-angle-readout');
+  if (readout) {
+    readout.textContent = `${idx + 1} / ${frames.length} · ${deg}°`;
+  }
+
+  const range = document.getElementById('lb-angle-scrubber');
+  if (range) range.value = String(idx);
+
+  document.querySelectorAll('#lightbox-panel [data-lb-angle]').forEach((btn) => {
+    btn.classList.toggle('is-active', Number(btn.dataset.lbAngle) === idx);
+  });
+}
+
+function toggleTurntableSpin() {
+  const item = getIndexedArtworks().find((x) => x.id === state.lightboxId);
+  const frames = getArtworkFrames(item);
+  if (frames.length <= 1) return;
+
+  if (state.lightboxAutoSpin) {
+    stopTurntableSpin();
+    return;
+  }
+
+  state.lightboxAutoSpin = true;
+  const spinBtn = document.querySelector('[data-lb-toggle-spin]');
+  if (spinBtn) {
+    spinBtn.classList.add('is-spinning');
+    spinBtn.innerHTML = `<span aria-hidden="true">⏸</span> Pause`;
+  }
+
+  const intervalMs = frames.length >= 10 ? 220 : frames.length >= 6 ? 340 : 520;
+  turntableSpinTimer = window.setInterval(() => {
+    if (!state.lightboxId || state.lightboxEditing) {
+      stopTurntableSpin();
+      return;
+    }
+    setLightboxAngle(state.lightboxAngleIdx + 1);
+  }, intervalMs);
+}
+
+function applyLiveStudioPreviewToLightbox() {
+  const img = document.getElementById('lb-stage-img');
+  if (!img || !state.lightboxStudioDraft) return;
+  const st = getStudioImageStyle(state.lightboxStudioDraft);
+  img.style.filter = st.filter === 'none' ? '' : st.filter;
+  if (st.transform) {
+    img.style.setProperty('--studio-transform', st.transform);
+    img.classList.add('has-studio-transform');
+  } else {
+    img.style.removeProperty('--studio-transform');
+    img.classList.remove('has-studio-transform');
+  }
+}
+
 function openLightbox(id, startEditing = false) {
+  stopTurntableSpin();
   state.lightboxId = id;
   state.lightboxEditing = startEditing && state.auth.isCurator;
+  state.lightboxAngleIdx = 0;
   state.confirmDeleteId = null;
+  const item = getIndexedArtworks().find((x) => x.id === id);
+  state.lightboxStudioDraft = state.lightboxEditing ? normalizeStudioSettings(item?.metadata?.studio) : null;
+  preloadArtworkFrames(getArtworkFrames(item));
   syncPlateUrl(id);
   const overlay = document.getElementById('lightbox-overlay');
   overlay.classList.add('is-open');
@@ -2618,8 +3037,11 @@ function openLightbox(id, startEditing = false) {
 }
 
 function closeLightbox() {
+  stopTurntableSpin();
   state.lightboxId = null;
   state.lightboxEditing = false;
+  state.lightboxAngleIdx = 0;
+  state.lightboxStudioDraft = null;
   state.confirmDeleteId = null;
   syncPlateUrl(null);
   const overlay = document.getElementById('lightbox-overlay');
@@ -2632,10 +3054,14 @@ function navigateLightbox(delta) {
   const list = getFilteredArtworks();
   const idx = list.findIndex((x) => x.id === state.lightboxId);
   if (idx === -1 || list.length < 2) return;
+  stopTurntableSpin();
   const next = list[(idx + delta + list.length) % list.length];
   state.lightboxId = next.id;
   state.lightboxEditing = false;
+  state.lightboxAngleIdx = 0;
+  state.lightboxStudioDraft = null;
   state.confirmDeleteId = null;
+  preloadArtworkFrames(getArtworkFrames(next));
   syncPlateUrl(next.id);
   renderLightbox();
   const panel = document.getElementById('lightbox-panel');
@@ -2651,15 +3077,83 @@ function renderLightbox() {
   const list = getFilteredArtworks();
   const pos = list.findIndex((x) => x.id === item.id);
   const acq = item.acquisition;
+  const frames = getArtworkFrames(item);
+  const isTurntable = frames.length > 1;
+  const safeAngleIdx = Math.min(Math.max(0, state.lightboxAngleIdx || 0), frames.length - 1);
+  state.lightboxAngleIdx = safeAngleIdx;
+  const activeFrame = frames[safeAngleIdx] || frames[0];
+  const activeDeg = isTurntable ? Math.round((safeAngleIdx / frames.length) * 360) : 0;
+
+  const activeStudio = state.lightboxEditing && state.lightboxStudioDraft ? state.lightboxStudioDraft : item.metadata?.studio;
+
+  const turntableDockHtml = isTurntable
+    ? `
+      <div class="turntable-dock" aria-label="360-degree angle controls">
+        <div class="turntable-dock-left">
+          <button class="turntable-step-btn" type="button" data-lb-angle-step="-1" title="Previous angle" aria-label="Previous angle">‹</button>
+          <button class="turntable-spin-btn ${state.lightboxAutoSpin ? 'is-spinning' : ''}" type="button" data-lb-toggle-spin>
+            <span aria-hidden="true">${state.lightboxAutoSpin ? '⏸' : '↻'}</span> ${state.lightboxAutoSpin ? 'Pause' : 'Spin 360°'}
+          </button>
+          <button class="turntable-step-btn" type="button" data-lb-angle-step="1" title="Next angle" aria-label="Next angle">›</button>
+        </div>
+        ${
+          frames.length <= 10
+            ? `
+          <div class="turntable-thumbs" role="tablist" aria-label="Select angle">
+            ${frames
+              .map(
+                (f, i) => `
+              <button
+                type="button"
+                class="turntable-thumb-btn ${i === safeAngleIdx ? 'is-active' : ''}"
+                data-lb-angle="${i}"
+                title="Angle ${i + 1} of ${frames.length}"
+                aria-label="View angle ${i + 1}"
+              >
+                <img src="${esc(f.thumbSrc || f.imageSrc)}" alt="" draggable="false" />
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+        `
+            : `
+          <div class="turntable-scrubber-wrap">
+            <input
+              id="lb-angle-scrubber"
+              class="turntable-scrubber"
+              type="range"
+              min="0"
+              max="${frames.length - 1}"
+              value="${safeAngleIdx}"
+              aria-label="Rotate angle"
+            />
+          </div>
+        `
+        }
+      </div>
+    `
+    : '';
 
   const stageHtml = `
     <div class="lightbox-stage">
-      <div class="lightbox-image-area protected-media">
-        <img src="${esc(item.imageSrc)}" alt="${esc(item.title)}" draggable="false" />
+      <div class="lightbox-image-area protected-media${isTurntable ? ' is-turntable' : ''}">
+        ${
+          isTurntable
+            ? `<div class="turntable-hint-pill" aria-live="polite">
+                 <span class="turntable-spin-glyph" aria-hidden="true">↻</span>
+                 <span>Drag to rotate · <strong id="lb-angle-readout">${safeAngleIdx + 1} / ${frames.length} · ${activeDeg}°</strong></span>
+               </div>`
+            : ''
+        }
+        <div class="lightbox-frame-mount">
+          <img id="lb-stage-img" ${studioImgAttrs(item, activeStudio)} src="${esc(activeFrame.imageSrc)}" alt="${esc(item.title)}" draggable="false" />
+        </div>
         <span class="img-protect-shield" aria-hidden="true"></span>
       </div>
+      ${turntableDockHtml}
       <div class="lightbox-stage-bar">
-        <span>${pos >= 0 ? `PLATE ${pos + 1} / ${list.length}` : esc(item.call.full)}</span>
+        <span>${pos >= 0 ? `PLATE ${pos + 1} / ${list.length}` : esc(item.call.full)}${isTurntable ? ` · 3D (${frames.length} ANGLES)` : ''}</span>
         <div style="display:flex;gap:0.4rem;align-items:center;">
           <button class="btn btn-sm" type="button" data-lb-nav="-1" ${list.length < 2 ? 'disabled' : ''}>← Prev</button>
           <button class="btn btn-sm" type="button" data-lb-nav="1" ${list.length < 2 ? 'disabled' : ''}>Next →</button>
@@ -2670,6 +3164,11 @@ function renderLightbox() {
   `;
 
   if (state.lightboxEditing && isCurator) {
+    if (!state.lightboxStudioDraft) {
+      state.lightboxStudioDraft = normalizeStudioSettings(item.metadata?.studio);
+    }
+    const sd = state.lightboxStudioDraft;
+    const extraAngles = Array.isArray(item.metadata?.angles) ? item.metadata.angles : [];
     const customPriceDisplay =
       item.metadata?.customPrice != null && item.metadata?.customPrice !== '' && Number.isFinite(Number(item.metadata.customPrice))
         ? Math.round(Number(item.metadata.customPrice)).toLocaleString('en-US')
@@ -2688,6 +3187,92 @@ function renderLightbox() {
           <div class="field">
             <label>Title</label>
             <input class="input" name="title" value="${esc(item.title)}" required />
+          </div>
+
+          <div class="edit-studio-box">
+            <div class="edit-acquisition-head">
+              <span class="mono edit-acquisition-label">STUDIO POLISH &amp; FRAMING</span>
+              ${
+                hasCustomStudioSettings(sd)
+                  ? `<button type="button" class="editorial-link edit-reset-acq" data-lb-reset-studio>Reset grade</button>`
+                  : ''
+              }
+            </div>
+            <div class="studio-preset-strip">
+              ${STUDIO_PRESETS.map(
+                (p) => `
+                <button
+                  type="button"
+                  class="studio-preset-pill ${sd.preset === p.id ? 'is-active' : ''}"
+                  data-lb-studio-preset="${esc(p.id)}"
+                  title="${esc(p.desc)}"
+                >${esc(p.label)}</button>
+              `
+              ).join('')}
+            </div>
+            <div class="studio-sliders-grid">
+              <label class="studio-slider-field">
+                <span>Exposure <strong id="lb-sv-exposure">${sd.exposure >= 0 ? `+${sd.exposure}` : sd.exposure}%</strong></span>
+                <input type="range" min="-20" max="25" step="1" value="${sd.exposure}" data-lb-studio-slider="exposure" />
+              </label>
+              <label class="studio-slider-field">
+                <span>Contrast <strong id="lb-sv-contrast">${sd.contrast >= 0 ? `+${sd.contrast}` : sd.contrast}%</strong></span>
+                <input type="range" min="-15" max="30" step="1" value="${sd.contrast}" data-lb-studio-slider="contrast" />
+              </label>
+              <label class="studio-slider-field">
+                <span>Straighten <strong id="lb-sv-tilt">${sd.tilt > 0 ? `+${sd.tilt}` : sd.tilt}°</strong></span>
+                <input type="range" min="-8" max="8" step="0.5" value="${sd.tilt}" data-lb-studio-slider="tilt" />
+              </label>
+              <label class="studio-slider-field">
+                <span>Edge Trim <strong id="lb-sv-trim">${sd.trim}%</strong></span>
+                <input type="range" min="0" max="20" step="1" value="${sd.trim}" data-lb-studio-slider="trim" />
+              </label>
+            </div>
+            <div class="edit-studio-bake-row">
+              <button type="button" class="studio-action-pill is-highlight" data-lb-bake-studio ${state.lightboxBakeBusy ? 'disabled' : ''}>
+                ${state.lightboxBakeBusy ? 'Polishing photo…' : '✦ Auto White-Balance & Bake'}
+              </button>
+              <button type="button" class="studio-action-pill" data-lb-rotate-90 ${state.lightboxBakeBusy ? 'disabled' : ''}>
+                ↻ Rotate 90°
+              </button>
+            </div>
+          </div>
+
+          <div class="edit-angles-box">
+            <div class="edit-acquisition-head">
+              <span class="mono edit-acquisition-label">3D TURNTABLE ANGLES (${frames.length})</span>
+              <label class="studio-action-pill is-file-trigger ${state.lightboxAnglesBusy ? 'is-busy' : ''}">
+                ${state.lightboxAnglesBusy ? 'Uploading…' : '+ Add Angles'}
+                <input type="file" class="sr-only" multiple accept="image/*,.heic,.heif" data-lb-add-angles ${state.lightboxAnglesBusy ? 'disabled' : ''} />
+              </label>
+            </div>
+            ${
+              extraAngles.length
+                ? `
+              <div class="angle-filmstrip">
+                <div class="angle-chip is-cover">
+                  <img src="${esc(item.thumbSrc || item.imageSrc)}" alt="Cover angle" />
+                  <span class="angle-chip-num">1</span>
+                </div>
+                ${extraAngles
+                  .map(
+                    (a, aIdx) => `
+                  <div class="angle-chip">
+                    <img src="${esc(a.thumbSrc || a.imageSrc)}" alt="Angle ${aIdx + 2}" />
+                    <span class="angle-chip-num">${aIdx + 2}</span>
+                    <div class="angle-chip-ctrls">
+                      ${aIdx > 0 ? `<button type="button" data-lb-move-angle="${aIdx}" data-dir="-1" title="Move earlier">‹</button>` : ''}
+                      ${aIdx < extraAngles.length - 1 ? `<button type="button" data-lb-move-angle="${aIdx}" data-dir="1" title="Move later">›</button>` : ''}
+                      <button type="button" data-lb-del-angle="${aIdx}" title="Remove angle">✕</button>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            `
+                : `<p class="edit-acquisition-hint">Upload extra photos from around a 3D piece so visitors can drag to rotate it 360°.</p>`
+            }
           </div>
 
           <div class="edit-acquisition-box">
@@ -3724,6 +4309,8 @@ function bindEvents() {
     const item = getIndexedArtworks().find((x) => x.id === row.dataset.previewId);
     if (!item) return;
     previewImg.src = item.thumbSrc || item.imageSrc;
+    const st = getStudioImageStyle(item.metadata?.studio);
+    previewImg.style.filter = st.filter === 'none' ? '' : st.filter;
     previewCall.textContent = item.call.full;
     previewAge.textContent = item.age.short;
     previewCard.classList.add('is-visible');
@@ -3808,7 +4395,14 @@ function bindEvents() {
       renderIntakeQueue();
     }
   });
-  intakeQueueEl.addEventListener('change', (e) => {
+  intakeQueueEl.addEventListener('change', async (e) => {
+    const addAnglesQid = e.target.dataset.qAddAngles;
+    if (addAnglesQid) {
+      const files = e.target.files;
+      e.target.value = '';
+      if (files?.length) await addAnglesToIntakeItem(addAnglesQid, files);
+      return;
+    }
     const field = e.target.dataset.qField, qid = e.target.dataset.qid;
     if (!field || !qid) return;
     const item = state.intakeQueue.find((x) => x.queueId === qid);
@@ -3816,7 +4410,85 @@ function bindEvents() {
     item[field] = e.target.value;
     if (field === 'subject' || field === 'date') renderIntakeQueue();
   });
-  intakeQueueEl.addEventListener('click', (e) => {
+  intakeQueueEl.addEventListener('click', async (e) => {
+    if (e.target.closest('#combine-3d-queue-btn')) {
+      combineIntakeQueueInto3D();
+      return;
+    }
+
+    const polishBtn = e.target.closest('[data-q-polish]');
+    if (polishBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === polishBtn.dataset.qPolish);
+      if (it && !it.studioBusy) {
+        it.studio = it.studio || { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0 };
+        it.studio.autoPolished = !it.studio.autoPolished;
+        await rebuildIntakeVisuals(it);
+      }
+      return;
+    }
+
+    const rotBtn = e.target.closest('[data-q-rotate]');
+    if (rotBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === rotBtn.dataset.qRotate);
+      if (it && !it.studioBusy) {
+        it.studio = it.studio || { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0 };
+        it.studio.rotate90 = ((it.studio.rotate90 || 0) + 90) % 360;
+        await rebuildIntakeVisuals(it);
+      }
+      return;
+    }
+
+    const trimBtn = e.target.closest('[data-q-trim]');
+    if (trimBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === trimBtn.dataset.qTrim);
+      if (it && !it.studioBusy) {
+        it.studio = it.studio || { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0 };
+        const steps = [0, 6, 12];
+        const nextIdx = (steps.indexOf(it.studio.trim || 0) + 1) % steps.length;
+        it.studio.trim = steps[nextIdx];
+        await rebuildIntakeVisuals(it);
+      }
+      return;
+    }
+
+    const presetBtn = e.target.closest('[data-q-preset]');
+    if (presetBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === presetBtn.dataset.qPreset);
+      if (it) {
+        it.studio = it.studio || { preset: 'museum', autoPolished: false, rotate90: 0, trim: 0 };
+        it.studio.preset = presetBtn.dataset.presetId || 'museum';
+        renderIntakeQueue();
+      }
+      return;
+    }
+
+    const moveAngBtn = e.target.closest('[data-q-move-angle]');
+    if (moveAngBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === moveAngBtn.dataset.qMoveAngle);
+      const idx = Number(moveAngBtn.dataset.angleIdx);
+      const dir = Number(moveAngBtn.dataset.dir);
+      if (it && Array.isArray(it.angles)) {
+        const nextIdx = idx + dir;
+        if (nextIdx >= 0 && nextIdx < it.angles.length) {
+          const [moved] = it.angles.splice(idx, 1);
+          it.angles.splice(nextIdx, 0, moved);
+          renderIntakeQueue();
+        }
+      }
+      return;
+    }
+
+    const delAngBtn = e.target.closest('[data-q-del-angle]');
+    if (delAngBtn) {
+      const it = state.intakeQueue.find((x) => x.queueId === delAngBtn.dataset.qDelAngle);
+      const idx = Number(delAngBtn.dataset.angleIdx);
+      if (it && Array.isArray(it.angles)) {
+        it.angles.splice(idx, 1);
+        renderIntakeQueue();
+      }
+      return;
+    }
+
     const rem = e.target.closest('[data-remove-queue]');
     if (rem) { state.intakeQueue = state.intakeQueue.filter((x) => x.queueId !== rem.dataset.removeQueue); renderIntakeQueue(); return; }
     const rawBtn = e.target.closest('[data-toggle-raw]');
@@ -4011,12 +4683,212 @@ function bindEvents() {
     showToast('Restored sample artworks.');
   });
 
-  // Lightbox events
+  // Lightbox events (incl. interactive 360° turntable drag/swipe + live Studio Polish)
   const lbOverlay = document.getElementById('lightbox-overlay');
+
+  let ttDrag = null;
+  lbOverlay.addEventListener('pointerdown', (e) => {
+    const area = e.target.closest('.lightbox-image-area.is-turntable');
+    if (!area || e.button > 0) return;
+    const item = getIndexedArtworks().find((x) => x.id === state.lightboxId);
+    const frames = getArtworkFrames(item);
+    if (frames.length <= 1) return;
+    stopTurntableSpin();
+    ttDrag = {
+      area,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startIdx: state.lightboxAngleIdx || 0,
+      frameCount: frames.length,
+      axis: null,
+      item,
+    };
+    area.classList.add('is-dragging');
+    try { area.setPointerCapture(e.pointerId); } catch {}
+  });
+
+  lbOverlay.addEventListener('pointermove', (e) => {
+    if (!ttDrag || e.pointerId !== ttDrag.pointerId) return;
+    const dx = e.clientX - ttDrag.startX;
+    const dy = e.clientY - ttDrag.startY;
+    if (!ttDrag.axis) {
+      if (Math.hypot(dx, dy) < 8) return;
+      ttDrag.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+      if (ttDrag.axis === 'y') {
+        ttDrag.area.classList.remove('is-dragging');
+        ttDrag = null;
+        return;
+      }
+    }
+    e.preventDefault();
+    const width = ttDrag.area.clientWidth || 420;
+    const pxPerStep = Math.max(22, Math.min(62, Math.round(width / Math.max(ttDrag.frameCount * 1.35, 5))));
+    const stepDelta = Math.round(dx / pxPerStep);
+    setLightboxAngle(ttDrag.startIdx + stepDelta, ttDrag.item);
+  });
+
+  const endTurntableDrag = (e) => {
+    if (!ttDrag) return;
+    if (e && ttDrag.pointerId !== undefined && e.pointerId !== ttDrag.pointerId) return;
+    ttDrag.area.classList.remove('is-dragging');
+    ttDrag = null;
+  };
+  lbOverlay.addEventListener('pointerup', endTurntableDrag);
+  lbOverlay.addEventListener('pointercancel', endTurntableDrag);
+
+  lbOverlay.addEventListener('input', (e) => {
+    if (e.target.id === 'lb-angle-scrubber') {
+      stopTurntableSpin();
+      setLightboxAngle(Number(e.target.value));
+      return;
+    }
+    const sliderKey = e.target.dataset.lbStudioSlider;
+    if (sliderKey && state.auth.isCurator) {
+      if (!state.lightboxStudioDraft) {
+        const cur = state.artworks.find((x) => x.id === state.lightboxId);
+        state.lightboxStudioDraft = normalizeStudioSettings(cur?.metadata?.studio);
+      }
+      const val = Number(e.target.value);
+      state.lightboxStudioDraft[sliderKey] = val;
+      const readoutEl = document.getElementById(`lb-sv-${sliderKey}`);
+      if (readoutEl) {
+        if (sliderKey === 'tilt') readoutEl.textContent = `${val > 0 ? `+${val}` : val}°`;
+        else if (sliderKey === 'trim') readoutEl.textContent = `${val}%`;
+        else readoutEl.textContent = `${val >= 0 ? `+${val}` : val}%`;
+      }
+      applyLiveStudioPreviewToLightbox();
+    }
+  });
+
   lbOverlay.addEventListener('click', async (e) => {
     if (e.target === lbOverlay || e.target.closest('[data-lb-close]')) return closeLightbox();
     const navBtn = e.target.closest('[data-lb-nav]');
     if (navBtn) return navigateLightbox(Number(navBtn.dataset.lbNav));
+
+    if (e.target.closest('[data-lb-toggle-spin]')) {
+      toggleTurntableSpin();
+      return;
+    }
+
+    const angleStepBtn = e.target.closest('[data-lb-angle-step]');
+    if (angleStepBtn) {
+      stopTurntableSpin();
+      setLightboxAngle((state.lightboxAngleIdx || 0) + Number(angleStepBtn.dataset.lbAngleStep));
+      return;
+    }
+
+    const anglePickBtn = e.target.closest('[data-lb-angle]');
+    if (anglePickBtn) {
+      stopTurntableSpin();
+      setLightboxAngle(Number(anglePickBtn.dataset.lbAngle));
+      return;
+    }
+
+    const studioPresetBtn = e.target.closest('[data-lb-studio-preset]');
+    if (studioPresetBtn && state.auth.isCurator) {
+      const cur = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!state.lightboxStudioDraft) {
+        state.lightboxStudioDraft = normalizeStudioSettings(cur?.metadata?.studio);
+      }
+      state.lightboxStudioDraft.preset = studioPresetBtn.dataset.lbStudioPreset;
+      document.querySelectorAll('#lb-edit-form [data-lb-studio-preset]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.lbStudioPreset === state.lightboxStudioDraft.preset);
+      });
+      applyLiveStudioPreviewToLightbox();
+      return;
+    }
+
+    if (e.target.closest('[data-lb-reset-studio]') && state.auth.isCurator) {
+      state.lightboxStudioDraft = normalizeStudioSettings({ preset: 'museum' });
+      renderLightbox();
+      return;
+    }
+
+    if ((e.target.closest('[data-lb-bake-studio]') || e.target.closest('[data-lb-rotate-90]')) && state.auth.isCurator) {
+      if (state.lightboxBakeBusy) return;
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target) return;
+      const isRot90 = Boolean(e.target.closest('[data-lb-rotate-90]'));
+      const sd = state.lightboxStudioDraft || normalizeStudioSettings(target.metadata?.studio);
+      state.lightboxBakeBusy = true;
+      renderLightbox();
+      try {
+        const processed = await runStudioPolishOnImage(target.imageSrc, {
+          autoBalance: !isRot90,
+          rotate90: isRot90 ? 90 : 0,
+          tilt: isRot90 ? 0 : sd.tilt || 0,
+          trim: isRot90 ? 0 : sd.trim || 0,
+        });
+        const palette = processed.canvas ? extractPigmentPalette(processed.canvas, 5) : target.palette;
+        const updated = await replaceArtworkPrimaryImage(
+          target,
+          { ...processed, palette },
+          state.artworks
+        );
+        state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+        state.lightboxStudioDraft = normalizeStudioSettings(updated.metadata?.studio);
+        state.lightboxAngleIdx = 0;
+        renderApp();
+        showToast(isRot90 ? 'Rotated photo 90° and saved.' : 'Applied Studio Auto White-Balance & saved crisp photo.');
+      } catch (err) {
+        showToast(err?.message || 'Could not process photo for studio bake.');
+      } finally {
+        state.lightboxBakeBusy = false;
+        renderLightbox();
+      }
+      return;
+    }
+
+    const moveLbAngBtn = e.target.closest('[data-lb-move-angle]');
+    if (moveLbAngBtn && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      const idx = Number(moveLbAngBtn.dataset.lbMoveAngle);
+      const dir = Number(moveLbAngBtn.dataset.dir);
+      const curAngles = Array.isArray(target?.metadata?.angles) ? [...target.metadata.angles] : [];
+      const nextIdx = idx + dir;
+      if (target && nextIdx >= 0 && nextIdx < curAngles.length) {
+        const [moved] = curAngles.splice(idx, 1);
+        curAngles.splice(nextIdx, 0, moved);
+        try {
+          const nextMeta = { ...(target.metadata || {}), angles: curAngles };
+          const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+          state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+          renderApp();
+          renderLightbox();
+        } catch (err) {
+          showToast(err?.message || 'Could not reorder angles.');
+        }
+      }
+      return;
+    }
+
+    const delLbAngBtn = e.target.closest('[data-lb-del-angle]');
+    if (delLbAngBtn && state.auth.isCurator) {
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      const idx = Number(delLbAngBtn.dataset.lbDelAngle);
+      const curAngles = Array.isArray(target?.metadata?.angles) ? [...target.metadata.angles] : [];
+      if (target && idx >= 0 && idx < curAngles.length) {
+        const [removed] = curAngles.splice(idx, 1);
+        try {
+          const nextMeta = { ...(target.metadata || {}) };
+          if (curAngles.length) nextMeta.angles = curAngles;
+          else delete nextMeta.angles;
+          const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+          if (removed) {
+            removeArtworkAngleFiles([removed.path, removed.thumbPath]).catch(() => {});
+          }
+          state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+          state.lightboxAngleIdx = 0;
+          renderApp();
+          renderLightbox();
+          showToast('Removed 3D angle.');
+        } catch (err) {
+          showToast(err?.message || 'Could not remove angle.');
+        }
+      }
+      return;
+    }
 
     const shareBtn = e.target.closest('[data-share-plate]');
     if (shareBtn) {
@@ -4066,8 +4938,11 @@ function bindEvents() {
 
     const startEditBtn = e.target.closest('[data-lb-start-edit]');
     if (startEditBtn && state.auth.isCurator) {
+      stopTurntableSpin();
       const focusTarget = startEditBtn.dataset.lbStartEdit;
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
       state.lightboxEditing = true;
+      state.lightboxStudioDraft = normalizeStudioSettings(target?.metadata?.studio);
       renderLightbox();
       if (window.innerWidth < 900) {
         const side = document.querySelector('#lightbox-panel .lightbox-side');
@@ -4084,6 +4959,7 @@ function bindEvents() {
     }
     if (e.target.closest('[data-lb-cancel-edit]')) {
       state.lightboxEditing = false;
+      state.lightboxStudioDraft = null;
       renderLightbox();
       return;
     }
@@ -4132,11 +5008,56 @@ function bindEvents() {
     }
   });
 
-  lbOverlay.addEventListener('change', (e) => {
+  lbOverlay.addEventListener('change', async (e) => {
     if (e.target.name === 'customSoldChoice') {
       const form = e.target.closest('#lb-edit-form');
       const modeInput = form?.querySelector('input[name="customSoldMode"]');
       if (modeInput) modeInput.value = e.target.value === 'sold' ? 'sold' : 'available';
+      return;
+    }
+
+    if (e.target.matches('[data-lb-add-angles]') && state.auth.isCurator) {
+      const files = Array.from(e.target.files || []).filter(
+        (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|avif|gif)$/i.test(f.name)
+      );
+      e.target.value = '';
+      if (!files.length || state.lightboxAnglesBusy) return;
+      const target = state.artworks.find((x) => x.id === state.lightboxId);
+      if (!target) return;
+
+      state.lightboxAnglesBusy = true;
+      renderLightbox();
+      try {
+        const curAngles = Array.isArray(target.metadata?.angles) ? [...target.metadata.angles] : [];
+        const autoPol = Boolean(target.metadata?.studio?.autoPolished);
+        const year = (target.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+        for (const file of files) {
+          const vis = autoPol
+            ? await runStudioPolishOnImage(file, { autoBalance: true })
+            : await processImageVisuals(file, 2000, 640);
+          if (!vis.dataUrl) continue;
+          const uploaded = await uploadArtworkAngle(target.id, year, {
+            id: uid('ang'),
+            label: `Angle ${curAngles.length + 2}`,
+            imageSrc: vis.dataUrl,
+            thumbDataUrl: vis.thumbDataUrl,
+            fullBlob: vis.fullBlob,
+            thumbBlob: vis.thumbBlob,
+          });
+          curAngles.push(uploaded);
+        }
+        const nextMeta = { ...(target.metadata || {}), angles: curAngles };
+        const updated = await updateArtworkRecord(target.id, { metadata: nextMeta }, state.artworks);
+        state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
+        preloadArtworkFrames(getArtworkFrames(updated));
+        renderApp();
+        showToast(`Added ${files.length} 3D ${files.length === 1 ? 'angle' : 'angles'} — drag the artwork to spin 360°!`);
+      } catch (err) {
+        showToast(err?.message || 'Could not upload 3D angles.');
+      } finally {
+        state.lightboxAnglesBusy = false;
+        renderLightbox();
+      }
     }
   });
 
@@ -4165,6 +5086,15 @@ function bindEvents() {
     else if (soldMode === 'available') nextMeta.customSold = false;
     else delete nextMeta.customSold;
 
+    if (state.lightboxStudioDraft) {
+      const cleanStudio = normalizeStudioSettings(state.lightboxStudioDraft);
+      if (hasCustomStudioSettings(cleanStudio) || cleanStudio.autoPolished) {
+        nextMeta.studio = cleanStudio;
+      } else {
+        delete nextMeta.studio;
+      }
+    }
+
     if (newDate && newDate !== target.date) {
       nextMeta.dateSource = 'MANUAL';
       nextMeta.dateSourceLabel = 'Edited in catalog';
@@ -4186,9 +5116,10 @@ function bindEvents() {
       const updated = await updateArtworkRecord(target.id, patch, state.artworks);
       state.artworks = state.artworks.map((a) => (a.id === target.id ? updated : a));
       state.lightboxEditing = false;
+      state.lightboxStudioDraft = null;
       renderApp();
       renderLightbox();
-      showToast('Catalog card saved & call number refreshed.');
+      showToast('Catalog card & studio grade saved.');
     } catch (err) {
       showToast(err?.message || 'Could not save changes.');
     }
@@ -4230,8 +5161,17 @@ function bindEvents() {
       else if (state.lightboxId) closeLightbox();
       else { closeMobileSidebar(); closeDepositDrawer(); closeSettingsDrawer(); closeAuthModal(); }
     } else if (state.lightboxId && !state.lightboxEditing && !state.inquiryId) {
-      if (e.key === 'ArrowLeft') navigateLightbox(-1);
-      else if (e.key === 'ArrowRight') navigateLightbox(1);
+      if (e.key === '[' || (e.shiftKey && e.key === 'ArrowLeft')) {
+        stopTurntableSpin();
+        setLightboxAngle((state.lightboxAngleIdx || 0) - 1);
+      } else if (e.key === ']' || (e.shiftKey && e.key === 'ArrowRight')) {
+        stopTurntableSpin();
+        setLightboxAngle((state.lightboxAngleIdx || 0) + 1);
+      } else if (e.key === 'ArrowLeft') {
+        navigateLightbox(-1);
+      } else if (e.key === 'ArrowRight') {
+        navigateLightbox(1);
+      }
     } else if (e.shiftKey && e.key === 'C' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
       if (!state.auth.isCurator) openAuthModal();
     }
