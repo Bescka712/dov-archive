@@ -50,9 +50,9 @@ const state = {
   profile: { ...DEFAULT_PROFILE },
   taxonomy: normalizeTaxonomy(DEFAULT_TAXONOMY),
   artworks: [],
-  view: 'exhibition', // 'exhibition' | 'index' | 'shelves' | 'taxonomy'
+  view: 'exhibition', // 'exhibition' | 'index' | 'years' | 'taxonomy'
   exhibitionLayout: 'canvas', // 'canvas' (default Cosmos wall) | 'timeline' (year timeline) | 'editorial' (expanded details)
-  shelvesGroupBy: 'age', // 'age' | 'subject' | 'year'
+  yearsOrder: 'asc', // 'asc' (youngest first) | 'desc' (latest first)
   filterAge: 'all',
   filterSubject: 'all',
   sortBy: 'date-desc',
@@ -1084,22 +1084,18 @@ function renderExhibitionView(items) {
               </div>
 
               <div class="copy-col">
-                <div class="call-header">
-                  <div class="call-stamp">
-                    <span class="call-dot" aria-hidden="true"></span>
-                    <span>${esc(item.call.full)}</span>
-                    <span class="age-pill">${esc(item.age.label)}</span>
-                  </div>
+                <div class="editorial-top-bar">
+                  <button class="editorial-title-pill" type="button" data-open-lightbox="${esc(item.id)}">
+                    <span class="editorial-title-text">${esc(item.title)}</span>
+                  </button>
                   ${
                     isCurator
-                      ? `<button class="star-btn ${item.favorite ? 'is-starred' : ''}" type="button" data-toggle-star="${esc(item.id)}" aria-label="${item.favorite ? 'Remove star' : 'Star artwork'}" title="${item.favorite ? 'Starred' : 'Star work'}">${item.favorite ? '★' : '☆'}</button>`
+                      ? `<button class="star-btn editorial-star-circle ${item.favorite ? 'is-starred' : ''}" type="button" data-toggle-star="${esc(item.id)}" aria-label="${item.favorite ? 'Remove star' : 'Star artwork'}" title="${item.favorite ? 'Starred' : 'Star work'}">${item.favorite ? '★' : '☆'}</button>`
                       : item.favorite
-                      ? `<span class="star-btn is-starred" aria-label="Featured highlight" title="Featured highlight">★</span>`
+                      ? `<span class="star-btn editorial-star-circle is-starred" aria-label="Featured highlight" title="Featured highlight">★</span>`
                       : ''
                   }
                 </div>
-
-                <h2 class="work-title">${esc(item.title)}</h2>
 
                 ${
                   item.story
@@ -1107,24 +1103,24 @@ function renderExhibitionView(items) {
                     : ''
                 }
 
+                <div class="editorial-pill-strip">
+                  ${
+                    item.acquisition?.sold
+                      ? `<span class="editorial-meta-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD · <span class="acq-strike">${esc(item.acquisition.priceFormatted)}</span></span>`
+                      : `<span class="editorial-meta-pill is-available">${esc(item.acquisition?.priceFormatted || '')} · AVAILABLE</span>`
+                  }
+                  <span class="editorial-meta-pill">${esc(item.age.label)}</span>
+                  <span class="editorial-meta-pill">${esc(item.call.subjectLabel)}</span>
+                </div>
+
                 <dl class="meta-colophon">
-                  <div class="meta-row">
-                    <dt class="meta-label">Acquisition</dt>
-                    <dd class="meta-value">
-                      ${
-                        item.acquisition?.sold
-                          ? `<span class="inline-acq is-sold"><span class="sold-dot" aria-hidden="true"></span>Sold · <span class="acq-strike">${esc(item.acquisition.priceFormatted)}</span></span>`
-                          : `<span class="inline-acq">${esc(item.acquisition?.priceFormatted || '')} · Available</span>`
-                      }
-                    </dd>
-                  </div>
                   <div class="meta-row">
                     <dt class="meta-label">Date</dt>
                     <dd class="meta-value">${esc(formatLongDate(item.date))} ${renderSourceBadge(item.metadata)}</dd>
                   </div>
                   <div class="meta-row">
-                    <dt class="meta-label">Class</dt>
-                    <dd class="meta-value">${esc(item.call.ageClassLabel)} ${esc(item.call.ageClassTitle)} · ${esc(item.call.subjectLabel)}</dd>
+                    <dt class="meta-label">Volume</dt>
+                    <dd class="meta-value">${esc(item.ageClass.range)} · ${esc(item.call.ageClassTitle)}</dd>
                   </div>
                   ${
                     item.medium || item.paper
@@ -1138,7 +1134,7 @@ function renderExhibitionView(items) {
                     captureInfo
                       ? `<div class="meta-row">
                           <dt class="meta-label">Capture</dt>
-                          <dd class="meta-value mono" style="font-size:0.75rem;color:var(--ink-secondary);">${esc(captureInfo)}</dd>
+                          <dd class="meta-value mono" style="font-size:0.74rem;color:var(--ink-secondary);">${esc(captureInfo)}</dd>
                         </div>`
                       : ''
                   }
@@ -1148,15 +1144,30 @@ function renderExhibitionView(items) {
                   </div>
                 </dl>
 
-                <div class="work-links">
-                  <button class="editorial-link" type="button" data-open-lightbox="${esc(item.id)}">Inspect plate ↗</button>
-                  <button class="editorial-link" type="button" data-open-inquiry="${esc(item.id)}">${item.acquisition?.sold ? 'Inquire similar' : 'Inquire ↗'}</button>
-                  <button class="editorial-link" type="button" data-share-plate="${esc(item.id)}" style="color:var(--ink-secondary);">Copy link</button>
-                  ${
-                    isCurator
-                      ? `<button class="editorial-link" type="button" data-open-edit="${esc(item.id)}" style="color:var(--ink-secondary);">Edit entry</button>`
-                      : ''
-                  }
+                <div class="editorial-footer">
+                  <button class="editorial-arrow-rail" type="button" data-open-lightbox="${esc(item.id)}" aria-label="Inspect ${esc(item.title)}">
+                    <span class="editorial-rail-cap">${figNum}</span>
+                    <span class="editorial-rail-line" aria-hidden="true">
+                      <svg viewBox="0 0 220 22" preserveAspectRatio="none" fill="none">
+                        <line x1="0" y1="11" x2="214" y2="11" stroke="currentColor" stroke-width="2.2" vector-effect="non-scaling-stroke" />
+                      </svg>
+                      <svg class="editorial-rail-head" width="16" height="22" viewBox="0 0 16 22" fill="none">
+                        <path d="M2 3C6 7.5 10.5 10 14.5 11C10.5 12 6 14.5 2 19" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                    <span class="editorial-rail-cap">${esc(item.ageClass.range.toUpperCase())}</span>
+                  </button>
+
+                  <div class="work-links">
+                    <button class="btn btn-sm ${item.acquisition?.sold ? '' : 'is-cyan-cta'}" type="button" data-open-inquiry="${esc(item.id)}">${item.acquisition?.sold ? 'Inquire similar' : 'Inquire to acquire ↗'}</button>
+                    <button class="btn btn-sm" type="button" data-open-lightbox="${esc(item.id)}">Inspect plate</button>
+                    <button class="btn btn-sm" type="button" data-share-plate="${esc(item.id)}">Copy link</button>
+                    ${
+                      isCurator
+                        ? `<button class="btn btn-sm" type="button" data-open-edit="${esc(item.id)}">Edit</button>`
+                        : ''
+                    }
+                  </div>
                 </div>
               </div>
             </article>
@@ -1219,47 +1230,41 @@ function renderIndexView(items) {
   `;
 }
 
-function renderShelvesView(items) {
+function renderYearsView(items) {
   if (!items.length) return renderEmptyState();
 
   const groups = new Map();
   for (const item of items) {
-    const key =
-      state.shelvesGroupBy === 'age'
-        ? String(item.ageClass.code)
-        : state.shelvesGroupBy === 'subject'
-        ? item.call.subjectId
-        : item.date?.slice(0, 4) || 'Undated';
+    const key = String(item.ageClass.code);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
   }
 
-  const orderedKeys = [...groups.keys()].sort((a, b) => {
-    if (state.shelvesGroupBy === 'age') return Number(a) - Number(b);
-    if (state.shelvesGroupBy === 'subject') {
-      const sa = state.taxonomy.subjects.find((s) => s.id === a)?.code || '99';
-      const sb = state.taxonomy.subjects.find((s) => s.id === b)?.code || '99';
-      return sa.localeCompare(sb);
-    }
-    return b.localeCompare(a);
-  });
+  const orderedKeys = [...groups.keys()].sort((a, b) =>
+    state.yearsOrder === 'desc' ? Number(b) - Number(a) : Number(a) - Number(b)
+  );
 
-  const groupLabel =
-    state.shelvesGroupBy === 'age'
-      ? 'AGE VOLUMES'
-      : state.shelvesGroupBy === 'subject'
-      ? 'SUBJECT CLASSES'
-      : 'YEAR DRAWERS';
+  const jumpPills = orderedKeys
+    .map((key) => {
+      const cls = state.taxonomy.ageClasses.find((c) => String(c.code) === key) || state.taxonomy.ageClasses[0];
+      const count = groups.get(key).length;
+      return `<button type="button" class="years-jump-pill" data-jump-age-section="${esc(key)}">${esc(cls.range)} <span class="years-jump-count">${count}</span></button>`;
+    })
+    .join('');
 
   const toolbar = `
     <div class="shelves-toolbar">
-      <span class="mono" style="font-size:0.74rem;color:var(--ink-muted);">
-        ${orderedKeys.length} ${groupLabel} · ${items.length} PLATES
-      </span>
-      <div class="segmented" role="group" aria-label="Group shelves by">
-        <button type="button" data-shelf-group="age" class="${state.shelvesGroupBy === 'age' ? 'is-active' : ''}">By Age</button>
-        <button type="button" data-shelf-group="subject" class="${state.shelvesGroupBy === 'subject' ? 'is-active' : ''}">By Subject</button>
-        <button type="button" data-shelf-group="year" class="${state.shelvesGroupBy === 'year' ? 'is-active' : ''}">By Year</button>
+      <div class="years-toolbar-left">
+        <span class="mono" style="font-size:0.74rem;color:var(--ink-muted);">
+          ${orderedKeys.length} ${orderedKeys.length === 1 ? 'AGE' : 'AGES'} · ${items.length} ${items.length === 1 ? 'WORK' : 'WORKS'}
+        </span>
+        <div class="years-jump-pills" role="navigation" aria-label="Jump to age">
+          ${jumpPills}
+        </div>
+      </div>
+      <div class="segmented" role="group" aria-label="Sort ages">
+        <button type="button" data-years-order="asc" class="${state.yearsOrder === 'asc' ? 'is-active' : ''}">Youngest first</button>
+        <button type="button" data-years-order="desc" class="${state.yearsOrder === 'desc' ? 'is-active' : ''}">Latest first</button>
       </div>
     </div>
   `;
@@ -1267,24 +1272,20 @@ function renderShelvesView(items) {
   const body = orderedKeys
     .map((key) => {
       const list = groups.get(key);
-      let code = key;
-      let heading = `Collected Works of ${key}`;
-      let sub = `${list.length} ${list.length === 1 ? 'plate' : 'plates'}`;
-      if (state.shelvesGroupBy === 'age') {
-        const cls = state.taxonomy.ageClasses.find((c) => String(c.code) === key) || state.taxonomy.ageClasses[0];
-        code = cls.label;
-        heading = cls.title;
-        sub = `${cls.range} · ${list.length} ${list.length === 1 ? 'plate' : 'plates'}`;
-      } else if (state.shelvesGroupBy === 'subject') {
-        const subj = state.taxonomy.subjects.find((s) => s.id === key);
-        code = `x${subj?.code || '00'}`;
-        heading = subj?.label || 'General';
-      }
+      const cls = state.taxonomy.ageClasses.find((c) => String(c.code) === key) || state.taxonomy.ageClasses[0];
+      const yrs = list.map((x) => x.date?.slice(0, 4)).filter(Boolean).sort();
+      const yearSpan = yrs.length
+        ? yrs[0] === yrs[yrs.length - 1]
+          ? yrs[0]
+          : `${yrs[0]}–${yrs[yrs.length - 1]}`
+        : '';
+      const countLabel = `${list.length} ${list.length === 1 ? 'work' : 'works'}`;
+      const sub = [yearSpan, countLabel].filter(Boolean).join(' · ');
 
       return `
-        <section class="shelf-group">
+        <section id="years-age-${esc(key)}" class="shelf-group">
           <div class="shelf-header">
-            <h2 class="shelf-title"><span class="shelf-code">${esc(code)}</span>${esc(heading)}</h2>
+            <h2 class="shelf-title">${esc(cls.range)}<span class="shelf-subtitle">${esc(cls.title)}</span></h2>
             <span class="shelf-meta">${esc(sub)}</span>
           </div>
           <div class="shelf-grid">
@@ -1298,7 +1299,7 @@ function renderShelvesView(items) {
                   </div>
                   <div class="shelf-card-meta">
                     <div class="shelf-card-call">
-                      <span>${esc(item.call.full)}</span>
+                      <span>${esc(item.age.label)}</span>
                       <span>${
                         item.acquisition?.sold
                           ? `<span class="inline-acq is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>`
@@ -1306,7 +1307,7 @@ function renderShelvesView(items) {
                       }</span>
                     </div>
                     <div class="shelf-card-title">${esc(item.title)}</div>
-                    <div style="font-size:0.78rem;color:var(--ink-secondary);">${esc(item.age.label)} · ${esc(item.call.subjectLabel)}</div>
+                    <div style="font-size:0.76rem;color:var(--ink-secondary);">${esc(formatShortDate(item.date))} · ${esc(item.call.subjectLabel)}</div>
                   </div>
                 </article>
               `
@@ -1499,7 +1500,7 @@ function renderApp() {
 
   if (state.view === 'exhibition') mount.innerHTML = renderExhibitionView(items);
   else if (state.view === 'index') mount.innerHTML = renderIndexView(items);
-  else if (state.view === 'shelves') mount.innerHTML = renderShelvesView(items);
+  else if (state.view === 'years') mount.innerHTML = renderYearsView(items);
   else if (state.view === 'taxonomy') mount.innerHTML = renderTaxonomyView();
 
   setupTimelineObserver();
@@ -3531,8 +3532,15 @@ function bindEvents() {
       return;
     }
 
-    const shelfGroupBtn = e.target.closest('[data-shelf-group]');
-    if (shelfGroupBtn) { state.shelvesGroupBy = shelfGroupBtn.dataset.shelfGroup; renderApp(); return; }
+    const yearsOrderBtn = e.target.closest('[data-years-order]');
+    if (yearsOrderBtn) { state.yearsOrder = yearsOrderBtn.dataset.yearsOrder; renderApp(); return; }
+
+    const jumpAgeSecBtn = e.target.closest('[data-jump-age-section]');
+    if (jumpAgeSecBtn) {
+      const target = document.getElementById(`years-age-${jumpAgeSecBtn.dataset.jumpAgeSection}`);
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
 
     if (e.target.closest('#open-taxonomy-editor-btn') || e.target.closest('[data-open-tax-tab]')) {
       return openSettingsDrawer('taxonomy');
