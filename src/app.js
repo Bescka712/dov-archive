@@ -51,7 +51,7 @@ const state = {
   taxonomy: normalizeTaxonomy(DEFAULT_TAXONOMY),
   artworks: [],
   view: 'exhibition', // 'exhibition' | 'index' | 'shelves' | 'taxonomy'
-  exhibitionLayout: 'timeline', // 'timeline' (year timeline + Cosmos masonry) | 'canvas' (pure Cosmos wall) | 'editorial' (expanded details)
+  exhibitionLayout: 'canvas', // 'canvas' (default Cosmos wall) | 'timeline' (year timeline) | 'editorial' (expanded details)
   shelvesGroupBy: 'age', // 'age' | 'subject' | 'year'
   filterAge: 'all',
   filterSubject: 'all',
@@ -722,22 +722,6 @@ function renderCosmosDock(items, timelineYears = []) {
 
   document.getElementById('cosmos-dock-views').innerHTML = `
     <button
-      id="layout-timeline-btn"
-      type="button"
-      data-exhibition-layout="timeline"
-      class="cosmos-pill-btn ${layout === 'timeline' ? 'is-active' : ''}"
-      aria-pressed="${layout === 'timeline'}"
-    >
-      <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
-        <line x1="2.5" y1="1.5" x2="2.5" y2="12.5" />
-        <circle cx="2.5" cy="3.5" r="1.4" fill="currentColor" stroke="none" />
-        <circle cx="2.5" cy="10" r="1.4" fill="currentColor" stroke="none" />
-        <rect x="6" y="1.5" width="7" height="4.2" rx="0.6" />
-        <rect x="6" y="8" width="7" height="4.2" rx="0.6" />
-      </svg>
-      <span>Timeline</span>
-    </button>
-    <button
       id="layout-canvas-btn"
       type="button"
       data-exhibition-layout="canvas"
@@ -753,6 +737,22 @@ function renderCosmosDock(items, timelineYears = []) {
         <rect x="9.7" y="10" width="3.3" height="3" rx="0.5" />
       </svg>
       <span>Canvas</span>
+    </button>
+    <button
+      id="layout-timeline-btn"
+      type="button"
+      data-exhibition-layout="timeline"
+      class="cosmos-pill-btn ${layout === 'timeline' ? 'is-active' : ''}"
+      aria-pressed="${layout === 'timeline'}"
+    >
+      <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+        <line x1="2.5" y1="1.5" x2="2.5" y2="12.5" />
+        <circle cx="2.5" cy="3.5" r="1.4" fill="currentColor" stroke="none" />
+        <circle cx="2.5" cy="10" r="1.4" fill="currentColor" stroke="none" />
+        <rect x="6" y="1.5" width="7" height="4.2" rx="0.6" />
+        <rect x="6" y="8" width="7" height="4.2" rx="0.6" />
+      </svg>
+      <span>Timeline</span>
     </button>
     <button
       id="layout-editorial-btn"
@@ -3163,7 +3163,7 @@ function bindEvents() {
     const layoutBtn = e.target.closest('[data-exhibition-layout]');
     if (layoutBtn) {
       const next = layoutBtn.dataset.exhibitionLayout;
-      state.exhibitionLayout = ['timeline', 'canvas', 'editorial'].includes(next) ? next : 'timeline';
+      state.exhibitionLayout = ['canvas', 'timeline', 'editorial'].includes(next) ? next : 'canvas';
       renderApp();
       return;
     }
@@ -3255,7 +3255,7 @@ function bindEvents() {
     const layoutBtn = e.target.closest('[data-exhibition-layout]');
     if (layoutBtn) {
       const next = layoutBtn.dataset.exhibitionLayout;
-      state.exhibitionLayout = ['timeline', 'canvas', 'editorial'].includes(next) ? next : 'timeline';
+      state.exhibitionLayout = ['canvas', 'timeline', 'editorial'].includes(next) ? next : 'canvas';
       renderApp();
       return;
     }
