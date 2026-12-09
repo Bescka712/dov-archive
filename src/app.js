@@ -20,7 +20,6 @@ import {
   SAMPLE_ARTWORKS,
   createArtworkRecord,
   deleteArtworkRecord,
-  downloadGenerated3DBlob,
   fetchDriveFileBytes,
   getArtworkFrames,
   getArtworkModel3D,
@@ -29,6 +28,7 @@ import {
   listGoogleDriveFolder,
   loadArchive,
   onAuthChange,
+  persistGenerated3DModel,
   poll3DModelGeneration,
   reassignSubjectInStore,
   removeArtworkAngleFiles,
@@ -51,6 +51,58 @@ import {
   normalizeStudioSettings,
   runStudioPolishOnImage,
 } from './studio.js';
+
+const GEN3D_QUALITY_PRESETS = [
+  {
+    id: 'rodin-pro',
+    label: 'Rodin 2.5 Pro',
+    badge: 'Recommended',
+    spec: '150K · Multi-View PBR · ~$0.40',
+    maxAngles: 5,
+    hint: 'Hyper3D Rodin 2.5 High uses up to 5 angles for crisp 150K-triangle geometry + glossy PBR ceramic reflections (~1–2 min).',
+  },
+  {
+    id: 'rodin-ultra',
+    label: 'Rodin 2.5 Ultra',
+    badge: 'Max Mesh',
+    spec: '500K + Micro-Detail · ~$0.80',
+    maxAngles: 5,
+    hint: 'Hyper3D Rodin 2.5 Extreme-High with micro-detail captures 500K triangles, clay textures, holes & fine edges (~2–3 min).',
+  },
+  {
+    id: 'meshy-ultra',
+    label: 'Meshy 7.5 Multi',
+    badge: '4K PBR',
+    spec: '250K · 4K PBR · ~$1.40',
+    maxAngles: 4,
+    hint: 'Meshy 7.5 Ultra uses up to 4 angles with 4K PBR textures and zero AI restyling to preserve exact sculpture colors (~2 min).',
+  },
+  {
+    id: 'trellis-2',
+    label: 'Trellis 2 HD',
+    badge: 'Hero Photo',
+    spec: '300K · 1536p · ~$0.35',
+    maxAngles: 1,
+    hint: 'Microsoft Trellis 2 reconstructs 300K faces + 4K PBR at 1536p resolution from your primary cover photo (~1 min).',
+  },
+];
+
+function getGen3dPreset(id) {
+  return GEN3D_QUALITY_PRESETS.find((p) => p.id === id) || GEN3D_QUALITY_PRESETS[0];
+}
+
+function formatModel3DEngineLabel(model3d) {
+  if (!model3d) return 'INTERACTIVE 3D MESH';
+  if (model3d.qualityLabel) return model3d.qualityLabel;
+  const src = String(model3d.source || '').toLowerCase();
+  if (src.includes('rodin/v2.5')) return 'RODIN 2.5 PBR';
+  if (src.includes('rodin')) return 'RODIN PBR';
+  if (src.includes('meshy/v7.5')) return 'MESHY 7.5 · 4K PBR';
+  if (src.includes('trellis-2')) return 'TRELLIS 2 HD';
+  if (src.includes('trellis')) return 'TRELLIS V1';
+  if (src === 'upload') return '3D SCAN (.GLB)';
+  return 'INTERACTIVE 3D MESH';
+}
 
 // ============================================================================
 // Application State
@@ -98,6 +150,7 @@ const state = {
   lightboxStudioDraft: null,
   lightboxAnglesBusy: false,
   lightboxBakeBusy: false,
+  lightboxGen3dQuality: 'rodin-pro',
   lightboxGen3dBusy: false,
   lightboxGen3dProgress: '',
   lightboxGen3dError: null,
@@ -3065,7 +3118,7 @@ async function generate3DModelForArtwork(target) {
   const publicUrls = frames
     .map((f) => f?.imageSrc || '')
     .filter((u) => /^https:\/\//i.test(u))
-    .slice(0, 8);
+    .slice(0, 12);
 
   if (!publicUrls.length) {
     state.lightboxGen3dErrorCode = 'NO_PUBLIC_IMAGES';
@@ -3075,30 +3128,32 @@ async function generate3DModelForArtwork(target) {
     return;
   }
 
+  const preset = getGen3dPreset(state.lightboxGen3dQuality);
+  const usedCount = Math.min(publicUrls.length, preset.maxAngles);
+
   state.lightboxGen3dBusy = true;
   state.lightboxGen3dError = null;
   state.lightboxGen3dErrorCode = null;
   state.lightboxGen3dProgress =
-    publicUrls.length > 1
-      ? `Sending ${publicUrls.length} angles to 3D reconstruction…`
-      : 'Sending photo to 3D reconstruction…';
+    usedCount > 1
+      ? `Starting ${preset.label} with ${usedCount} angles…`
+      : `Starting ${preset.label} from cover photo…`;
   renderLightbox();
 
   try {
-    const job = await start3DModelGeneration(publicUrls);
+    const job = await start3DModelGeneration(publicUrls, preset.id);
+    const engineLabel = job.engineLabel || preset.label;
+    const jobInputs = job.inputCount || usedCount;
     let modelUrl = '';
     let fileSize = null;
     let fileName = 'model.glb';
-    const maxAttempts = 60; // ~2.5 min cap
+    const maxAttempts = 120; // ~6 min cap for high-poly 500K / 4K PBR models
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       await new Promise((r) => window.setTimeout(r, attempt === 1 ? 2500 : 3000));
-      if (state.lightboxId !== target.id) {
-        // User navigated away; keep polling quietly in background? Better to still finish saving!
-      }
       const st = await poll3DModelGeneration(job.statusUrl, job.responseUrl);
       if (st.status === 'FAILED') {
-        throw new Error(st.error || '3D reconstruction failed on fal.ai.');
+        throw new Error(st.error || `${engineLabel} reconstruction failed on fal.ai.`);
       }
       if (st.status === 'COMPLETED' && st.modelUrl) {
         modelUrl = st.modelUrl;
@@ -3108,45 +3163,54 @@ async function generate3DModelForArtwork(target) {
       }
       if (st.status === 'IN_QUEUE') {
         const posText = typeof st.queuePosition === 'number' ? ` (#${st.queuePosition + 1} in queue)` : '';
-        state.lightboxGen3dProgress = `Waiting for 3D GPU runner${posText}…`;
+        state.lightboxGen3dProgress = `${engineLabel}: waiting for GPU runner${posText}…`;
       } else {
-        state.lightboxGen3dProgress = `Reconstructing 3D geometry & texture from ${publicUrls.length} ${publicUrls.length === 1 ? 'photo' : 'angles'} (${attempt * 3}s)…`;
+        state.lightboxGen3dProgress = `${engineLabel}: building high-fidelity mesh from ${jobInputs} ${jobInputs === 1 ? 'photo' : 'angles'} (${attempt * 3}s)…`;
       }
       if (state.lightboxId === target.id) renderLightbox();
     }
 
     if (!modelUrl) {
-      throw new Error('3D generation timed out waiting for fal.ai. Please try again.');
+      throw new Error(`${engineLabel} timed out waiting for fal.ai. Please try again.`);
     }
 
-    state.lightboxGen3dProgress = 'Downloading .glb mesh & saving to your archive…';
+    const sizeHint = fileSize ? ` (${formatFileSize(fileSize)})` : '';
+    state.lightboxGen3dProgress = `Saving high-fidelity .glb mesh${sizeHint} to your archive…`;
     if (state.lightboxId === target.id) renderLightbox();
 
     const oldModelPath = target.metadata?.model3d?.path || null;
     const year = (target.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+    const cleanFileName = `${(target.title || 'sculpture').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32) || 'model'}-${preset.id}.glb`;
     let storedModel = null;
-    let mimeWarning = null;
+    let bucketWarning = null;
+    let bucketWarningCode = null;
 
     try {
-      const glbBlob = await downloadGenerated3DBlob(modelUrl);
-      storedModel = await uploadArtworkModel3D(target.id, year, glbBlob, {
-        fileName: `${(target.title || 'sculpture').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32) || 'model'}.glb`,
-        fileSize: glbBlob.size || fileSize,
-        source: job.modelId || 'fal-ai/trellis/multi',
-        inputCount: publicUrls.length,
+      storedModel = await persistGenerated3DModel(target.id, year, modelUrl, {
+        fileName: cleanFileName,
+        fileSize,
+        source: job.modelId || 'fal-ai/hyper3d/rodin/v2.5',
+        quality: job.quality || preset.id,
+        qualityLabel: job.qualityLabel || preset.label.toUpperCase(),
+        inputCount: jobInputs,
       });
     } catch (uploadErr) {
-      if (uploadErr?.code === 'BUCKET_MIME_BLOCKED') {
-        // Still attach temporary fal URL so user sees their 3D model immediately, and explain 1-line SQL fix!
-        mimeWarning =
-          '3D model generated! To store .glb permanently in Supabase, enable model/gltf-binary on your "artworks" bucket (see SQL below).';
+      if (uploadErr?.code === 'BUCKET_MIME_BLOCKED' || uploadErr?.code === 'BUCKET_SIZE_LIMIT') {
+        // Still attach temporary fal URL so user sees their high-poly 3D model immediately, and show the 1-line SQL fix!
+        bucketWarningCode = uploadErr.code;
+        bucketWarning =
+          uploadErr.code === 'BUCKET_SIZE_LIMIT'
+            ? `High-fidelity 3D model generated! It's larger than your bucket's current size limit — run the SQL below in Supabase to raise the limit to 100 MB, then regenerate to archive permanently.`
+            : 'High-fidelity 3D model generated! To store .glb permanently in Supabase, enable model/gltf-binary on your "artworks" bucket (see SQL below).';
         storedModel = {
           path: null,
           url: modelUrl,
-          source: job.modelId || 'fal-ai/trellis/multi',
-          fileName,
-          fileSize,
-          inputCount: publicUrls.length,
+          source: job.modelId || 'fal-ai/hyper3d/rodin/v2.5',
+          quality: job.quality || preset.id,
+          qualityLabel: job.qualityLabel || preset.label.toUpperCase(),
+          fileName: cleanFileName || fileName,
+          fileSize: uploadErr?.fileSize || fileSize,
+          inputCount: jobInputs,
           isTemporaryUrl: true,
           createdAt: new Date().toISOString(),
         };
@@ -3165,12 +3229,12 @@ async function generate3DModelForArtwork(target) {
     await ensureModelViewerLoaded().catch(() => {});
     state.lightboxStageMode = '3d';
     state.lightboxModelAutoRotate = true;
-    if (mimeWarning) {
-      state.lightboxGen3dErrorCode = 'BUCKET_MIME_BLOCKED';
-      state.lightboxGen3dError = mimeWarning;
+    if (bucketWarning) {
+      state.lightboxGen3dErrorCode = bucketWarningCode;
+      state.lightboxGen3dError = bucketWarning;
     }
     renderApp();
-    showToast('3D model ready — drag with your cursor to orbit 360°!');
+    showToast(`${engineLabel} 3D model ready — drag to orbit & scroll to zoom!`);
   } catch (err) {
     state.lightboxGen3dErrorCode = err?.code || 'GEN3D_ERROR';
     state.lightboxGen3dError = err?.message || 'Could not generate 3D model.';
@@ -3278,6 +3342,15 @@ function renderLightbox() {
     `
     : '';
 
+  const model3dEngineLabel = formatModel3DEngineLabel(model3d);
+  const model3dDockMeta = [
+    model3dEngineLabel,
+    model3d?.inputCount ? `${model3d.inputCount} ${model3d.inputCount === 1 ? 'PHOTO' : 'ANGLES'}` : null,
+    model3d?.fileSize ? formatFileSize(model3d.fileSize).toUpperCase() : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   const model3dDockHtml = showing3D
     ? `
       <div class="turntable-dock" aria-label="Interactive 3D model controls">
@@ -3287,9 +3360,7 @@ function renderLightbox() {
           </button>
           <button class="studio-action-pill" type="button" data-lb-reset-3d-view title="Reset camera angle & zoom">⌖ Reset View</button>
         </div>
-        <span class="mono model3d-dock-meta">
-          ${model3d.inputCount ? `3D MESH · ${model3d.inputCount} ANGLES` : 'INTERACTIVE 3D MESH'}
-        </span>
+        <span class="mono model3d-dock-meta">${esc(model3dDockMeta)}</span>
       </div>
     `
     : '';
@@ -3359,13 +3430,16 @@ function renderLightbox() {
           alt="${esc(item.title)} — Interactive 3D sculpture"
           camera-controls
           touch-action="pan-y"
+          camera-orbit="0deg 72deg auto"
+          min-camera-orbit="auto auto 35%"
+          field-of-view="28deg"
           ${state.lightboxModelAutoRotate ? 'auto-rotate' : ''}
           auto-rotate-delay="1400"
-          rotation-per-second="22deg"
-          shadow-intensity="1.12"
-          shadow-softness="0.88"
+          rotation-per-second="20deg"
+          shadow-intensity="1.22"
+          shadow-softness="0.82"
           environment-image="neutral"
-          exposure="1.05"
+          exposure="1.08"
           tone-mapping="neutral"
           interaction-prompt="auto"
           ar
@@ -3419,7 +3493,12 @@ function renderLightbox() {
         : '';
     const defaultPricePlain = Math.round(Number(acq?.defaultPrice || 5000)).toLocaleString('en-US');
     const customSoldVal = item.metadata?.customSold === true ? 'sold' : item.metadata?.customSold === false ? 'available' : 'auto';
-    const sqlBucketSnippet = `update storage.buckets set file_size_limit = 52428800, allowed_mime_types = array['image/jpeg','image/png','image/webp','image/gif','model/gltf-binary','application/octet-stream'] where id = 'artworks';`;
+    const selected3dPreset = getGen3dPreset(state.lightboxGen3dQuality);
+    const usedAnglesCount = Math.min(frames.length, selected3dPreset.maxAngles);
+    const sqlBucketSnippet =
+      state.lightboxGen3dErrorCode === 'BUCKET_SIZE_LIMIT'
+        ? `update storage.buckets set file_size_limit = 104857600, allowed_mime_types = array['image/jpeg','image/png','image/webp','image/gif','model/gltf-binary','application/octet-stream'] where id = 'artworks';`
+        : `update storage.buckets set file_size_limit = 52428800, allowed_mime_types = array['image/jpeg','image/png','image/webp','image/gif','model/gltf-binary','application/octet-stream'] where id = 'artworks';`;
 
     panel.innerHTML = `
       ${stageHtml}
@@ -3447,13 +3526,33 @@ function renderLightbox() {
             ${
               model3d
                 ? `<div class="model3d-status-row">
-                     <span class="source-badge is-high">◇ 3D MODEL ACTIVE</span>
+                     <span class="source-badge is-high">◇ ${esc(model3dEngineLabel)}</span>
                      <span class="mono" style="font-size:0.68rem;color:var(--ink-muted);">
                        ${esc(model3d.fileName)}${model3d.fileSize ? ` · ${esc(formatFileSize(model3d.fileSize))}` : ''}
                      </span>
                    </div>`
                 : ''
             }
+            <div class="model3d-preset-grid" role="radiogroup" aria-label="3D mesh fidelity engine">
+              ${GEN3D_QUALITY_PRESETS.map(
+                (p) => `
+                <button
+                  type="button"
+                  class="model3d-preset-btn ${p.id === selected3dPreset.id ? 'is-active' : ''}"
+                  data-lb-3d-quality="${esc(p.id)}"
+                  role="radio"
+                  aria-checked="${p.id === selected3dPreset.id ? 'true' : 'false'}"
+                  ${state.lightboxGen3dBusy || state.lightboxGlbBusy ? 'disabled' : ''}
+                >
+                  <span class="model3d-preset-top">
+                    <strong>${esc(p.label)}</strong>
+                    <span class="model3d-preset-tag">${esc(p.badge)}</span>
+                  </span>
+                  <span class="mono model3d-preset-spec">${esc(p.spec)}</span>
+                </button>
+              `
+              ).join('')}
+            </div>
             <div class="edit-studio-bake-row">
               <button
                 type="button"
@@ -3463,10 +3562,10 @@ function renderLightbox() {
               >
                 ${
                   state.lightboxGen3dBusy
-                    ? 'Generating 3D…'
+                    ? `Generating (${esc(selected3dPreset.label)})…`
                     : model3d
-                    ? `✦ Regenerate 3D (${frames.length} ${frames.length === 1 ? 'photo' : 'angles'})`
-                    : `✦ Generate 3D Model (${frames.length} ${frames.length === 1 ? 'photo' : 'angles'})`
+                    ? `✦ Regenerate · ${esc(selected3dPreset.label)} (${usedAnglesCount} ${usedAnglesCount === 1 ? 'photo' : 'angles'})`
+                    : `✦ Generate · ${esc(selected3dPreset.label)} (${usedAnglesCount} ${usedAnglesCount === 1 ? 'photo' : 'angles'})`
                 }
               </button>
               <label class="studio-action-pill is-file-trigger ${state.lightboxGlbBusy ? 'is-busy' : ''}" title="Upload a .glb 3D scan from iPhone Scaniverse or Polycam">
@@ -3487,17 +3586,14 @@ function renderLightbox() {
                 ? `<div class="model3d-error-note">
                      <div>${esc(state.lightboxGen3dError)}</div>
                      ${
-                       state.lightboxGen3dErrorCode === 'BUCKET_MIME_BLOCKED'
+                       state.lightboxGen3dErrorCode === 'BUCKET_MIME_BLOCKED' ||
+                       state.lightboxGen3dErrorCode === 'BUCKET_SIZE_LIMIT'
                          ? `<code class="model3d-sql-code">${esc(sqlBucketSnippet)}</code>`
                          : ''
                      }
                    </div>`
                 : `<p class="edit-acquisition-hint">
-                     ${
-                       frames.length >= 2
-                         ? `Ready to build a draggable 3D mesh from all ${frames.length} uploaded angles via fal.ai Trellis, or upload an iPhone Scaniverse / Polycam .glb file.`
-                         : 'Tip: Add 2–4 angle photos below for best multi-view 3D reconstruction, or upload a .glb scan directly from Scaniverse / Polycam.'
-                     }
+                     ${esc(selected3dPreset.hint)} Or upload an exact LiDAR scan (.glb) from iPhone Scaniverse / Polycam.
                    </p>`
             }
           </div>
@@ -5132,9 +5228,37 @@ function bindEvents() {
     if (e.target.closest('[data-lb-reset-3d-view]')) {
       const mv = document.getElementById('lb-model-viewer');
       if (mv) {
-        mv.cameraOrbit = 'auto auto auto';
-        mv.fieldOfView = 'auto';
+        mv.cameraOrbit = '0deg 72deg auto';
+        mv.fieldOfView = '28deg';
         if (typeof mv.jumpCameraToGoal === 'function') mv.jumpCameraToGoal();
+      }
+      return;
+    }
+
+    const qualityBtn = e.target.closest('[data-lb-3d-quality]');
+    if (qualityBtn && state.auth.isCurator && !state.lightboxGen3dBusy) {
+      const nextId = qualityBtn.getAttribute('data-lb-3d-quality');
+      const preset = getGen3dPreset(nextId);
+      state.lightboxGen3dQuality = preset.id;
+      const box = qualityBtn.closest('.edit-model3d-box');
+      if (box) {
+        box.querySelectorAll('[data-lb-3d-quality]').forEach((btn) => {
+          const active = btn.getAttribute('data-lb-3d-quality') === preset.id;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+        const target = state.artworks.find((x) => x.id === state.lightboxId);
+        const frames = getArtworkFrames(target);
+        const hasModel = Boolean(getArtworkModel3D(target));
+        const usedCount = Math.min(frames.length, preset.maxAngles);
+        const genBtn = box.querySelector('[data-lb-generate-3d]');
+        if (genBtn) {
+          genBtn.textContent = `${hasModel ? '✦ Regenerate' : '✦ Generate'} · ${preset.label} (${usedCount} ${usedCount === 1 ? 'photo' : 'angles'})`;
+        }
+        const hintEl = box.querySelector('.edit-acquisition-hint');
+        if (hintEl) {
+          hintEl.textContent = `${preset.hint} Or upload an exact LiDAR scan (.glb) from iPhone Scaniverse / Polycam.`;
+        }
       }
       return;
     }

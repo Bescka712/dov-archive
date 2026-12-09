@@ -5034,6 +5034,97 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
   gap: 0.45rem 0.6rem;
 }
 
+.model3d-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.42rem;
+}
+
+@media (max-width: 440px) {
+  .model3d-preset-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.model3d-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.22rem;
+  width: 100%;
+  padding: 0.52rem 0.68rem;
+  border-radius: 0.85rem;
+  border: 1px solid var(--rule-strong);
+  background: var(--bg);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.16s var(--ease), color 0.16s var(--ease), border-color 0.16s var(--ease);
+}
+
+.model3d-preset-btn:hover:not(:disabled):not(.is-active) {
+  background: var(--accent-soft);
+  border-color: var(--ink);
+}
+
+.model3d-preset-btn.is-active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
+}
+
+.model3d-preset-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.model3d-preset-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  width: 100%;
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  line-height: 1.15;
+}
+
+.model3d-preset-top strong {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.model3d-preset-tag {
+  flex-shrink: 0;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.82;
+}
+
+.model3d-preset-btn.is-active .model3d-preset-tag {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000000;
+  opacity: 1;
+}
+
+.model3d-preset-spec {
+  font-size: 0.61rem;
+  letter-spacing: 0.02em;
+  color: var(--ink-muted);
+  line-height: 1.2;
+}
+
+.model3d-preset-btn.is-active .model3d-preset-spec {
+  color: color-mix(in srgb, var(--bg) 78%, transparent);
+}
+
 .model3d-attached-chip {
   display: flex;
   align-items: center;

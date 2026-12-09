@@ -295,6 +295,8 @@ export function resolveStoredModel3D(rawModel) {
     path: rawModel.path || null,
     url,
     source: rawModel.source || 'upload',
+    quality: rawModel.quality || null,
+    qualityLabel: rawModel.qualityLabel || null,
     fileName: rawModel.fileName || 'model.glb',
     fileSize: rawModel.fileSize || null,
     inputCount: rawModel.inputCount || null,
@@ -309,6 +311,8 @@ export function serializeModel3DForStorage(model) {
     return {
       path: model.path,
       source: model.source || 'upload',
+      ...(model.quality ? { quality: model.quality } : {}),
+      ...(model.qualityLabel ? { qualityLabel: model.qualityLabel } : {}),
       fileName: model.fileName || 'model.glb',
       ...(model.fileSize ? { fileSize: model.fileSize } : {}),
       ...(model.inputCount ? { inputCount: model.inputCount } : {}),
@@ -320,6 +324,8 @@ export function serializeModel3DForStorage(model) {
   return {
     url,
     source: model.source || 'upload',
+    ...(model.quality ? { quality: model.quality } : {}),
+    ...(model.qualityLabel ? { qualityLabel: model.qualityLabel } : {}),
     fileName: model.fileName || 'model.glb',
     ...(model.fileSize ? { fileSize: model.fileSize } : {}),
     ...(model.inputCount ? { inputCount: model.inputCount } : {}),
@@ -623,6 +629,8 @@ export async function uploadArtworkModel3D(artworkId, year, fileOrBlob, info = {
   const fileName = info.fileName || fileOrBlob.name || 'model.glb';
   const fileSize = fileOrBlob.size || info.fileSize || null;
   const source = info.source || 'upload';
+  const quality = info.quality || null;
+  const qualityLabel = info.qualityLabel || null;
   const inputCount = info.inputCount || null;
   const createdAt = new Date().toISOString();
 
@@ -632,6 +640,8 @@ export async function uploadArtworkModel3D(artworkId, year, fileOrBlob, info = {
       path: null,
       url: dataUrl,
       source,
+      quality,
+      qualityLabel,
       fileName,
       fileSize,
       inputCount,
@@ -651,13 +661,17 @@ export async function uploadArtworkModel3D(artworkId, year, fileOrBlob, info = {
 
   if (uploadRes.error) {
     const msg = String(uploadRes.error.message || '');
-    const mimeBlocked = /mime|type|not allowed|invalid/i.test(msg);
+    const sizeBlocked = /maximum allowed size|too large|payload|413|size limit/i.test(msg);
+    const mimeBlocked = !sizeBlocked && /mime|type|not allowed|invalid/i.test(msg);
     const err = new Error(
-      mimeBlocked
+      sizeBlocked
+        ? `High-poly .glb (${((fileSize || 0) / (1024 * 1024)).toFixed(1)} MB) exceeds your Supabase bucket size limit.`
+        : mimeBlocked
         ? 'Supabase storage bucket "artworks" needs model/gltf-binary enabled in allowed MIME types.'
         : msg || 'Could not upload 3D .glb model to storage.'
     );
-    err.code = mimeBlocked ? 'BUCKET_MIME_BLOCKED' : 'UPLOAD_FAILED';
+    err.code = sizeBlocked ? 'BUCKET_SIZE_LIMIT' : mimeBlocked ? 'BUCKET_MIME_BLOCKED' : 'UPLOAD_FAILED';
+    err.fileSize = fileSize;
     throw err;
   }
 
@@ -665,6 +679,8 @@ export async function uploadArtworkModel3D(artworkId, year, fileOrBlob, info = {
     path: modelPath,
     url: publicStorageUrl(modelPath),
     source,
+    quality,
+    qualityLabel,
     fileName,
     fileSize,
     inputCount,
@@ -995,7 +1011,7 @@ export async function fetchDriveFileBytes(fileId, mode = 'media') {
   return blob;
 }
 
-export async function start3DModelGeneration(imageUrls) {
+export async function start3DModelGeneration(imageUrls, quality = 'rodin-pro') {
   const headers = {
     'Content-Type': 'application/json',
     ...(await getCuratorAuthHeaders()),
@@ -1003,7 +1019,7 @@ export async function start3DModelGeneration(imageUrls) {
   const res = await fetch('/api/generate-3d', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ action: 'start', imageUrls }),
+    body: JSON.stringify({ action: 'start', imageUrls, quality }),
   });
 
   const contentType = res.headers.get('content-type') || '';
@@ -1045,6 +1061,16 @@ export async function poll3DModelGeneration(statusUrl, responseUrl) {
 }
 
 export async function downloadGenerated3DBlob(modelUrl) {
+  // Try direct fetch from fal.media CDN first (supports >4.5 MB high-poly meshes)
+  try {
+    const directRes = await fetch(modelUrl, { mode: 'cors' });
+    if (directRes.ok) {
+      return await directRes.blob();
+    }
+  } catch {
+    // Fall back to small-file server proxy below
+  }
+
   const headers = await getCuratorAuthHeaders();
   const params = new URLSearchParams({ action: 'download', url: modelUrl });
   const res = await fetch(`/api/generate-3d?${params.toString()}`, { headers });
@@ -1054,4 +1080,68 @@ export async function downloadGenerated3DBlob(modelUrl) {
   }
   return res.blob();
 }
+
+export async function persistGenerated3DModel(artworkId, year, modelUrl, info = {}) {
+  const fileName = info.fileName || 'model.glb';
+  const source = info.source || 'fal-ai/hyper3d/rodin/v2.5';
+  const quality = info.quality || null;
+  const qualityLabel = info.qualityLabel || null;
+  const inputCount = info.inputCount || null;
+  const createdAt = new Date().toISOString();
+
+  // Preferred path on cloud: server-to-server transfer from fal.media -> Supabase Storage.
+  // Bypasses Vercel's 4.5 MB response limit, browser CORS, and client upload bandwidth.
+  if (isCloudConfigured) {
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(await getCuratorAuthHeaders()),
+      };
+      const res = await fetch('/api/generate-3d', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'persist', artworkId, year, modelUrl }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const body = await res.json();
+        if (res.ok && body?.path) {
+          return {
+            path: body.path,
+            url: publicStorageUrl(body.path),
+            source,
+            quality,
+            qualityLabel,
+            fileName,
+            fileSize: body.fileSize || info.fileSize || null,
+            inputCount,
+            createdAt,
+          };
+        }
+        if (body?.code === 'BUCKET_MIME_BLOCKED' || body?.code === 'BUCKET_SIZE_LIMIT') {
+          const err = new Error(body.error || 'Supabase bucket rejected the .glb file.');
+          err.code = body.code;
+          err.fileSize = body.fileSize || info.fileSize || null;
+          throw err;
+        }
+      }
+    } catch (err) {
+      if (err?.code === 'BUCKET_MIME_BLOCKED' || err?.code === 'BUCKET_SIZE_LIMIT') {
+        throw err;
+      }
+      // Fall through to direct browser download + upload if server persist timed out or failed
+    }
+  }
+
+  const glbBlob = await downloadGenerated3DBlob(modelUrl);
+  return uploadArtworkModel3D(artworkId, year, glbBlob, {
+    fileName,
+    fileSize: glbBlob.size || info.fileSize || null,
+    source,
+    quality,
+    qualityLabel,
+    inputCount,
+  });
+}
+
 
