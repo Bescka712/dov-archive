@@ -4947,6 +4947,122 @@ async function seedCloudSamples() {
   }
 }
 
+let introReelTimer = null;
+let introDismissTimer = null;
+
+function isIntroOpen() {
+  return document.body.classList.contains('is-intro-open');
+}
+
+function stopIntroReel() {
+  if (introReelTimer) {
+    window.clearInterval(introReelTimer);
+    introReelTimer = null;
+  }
+}
+
+function startIntroReel(artworks) {
+  stopIntroReel();
+  if (!isIntroOpen()) return;
+
+  const topWord = document.getElementById('intro-top-word');
+  if (topWord) {
+    const childName = (state.profile.childName || 'Dov').trim().toUpperCase();
+    topWord.textContent = `THE ${childName}`;
+  }
+
+  const imgEl = document.getElementById('intro-reel-img');
+  if (!imgEl || !Array.isArray(artworks) || !artworks.length) return;
+
+  // Build a curated shuffled sequence of up to 28 distinct artwork plates
+  const seen = new Set();
+  const candidates = [];
+  for (const a of artworks) {
+    const url = a?.thumbSrc || a?.imageSrc;
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    candidates.push({ url, title: a.title || 'Artwork' });
+  }
+  for (let i = candidates.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+  const pool = candidates.slice(0, 28);
+  if (!pool.length) return;
+
+  const readyFrames = [];
+  let frameIdx = 0;
+  let started = false;
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  const stepMs = reducedMotion ? 1800 : 380;
+
+  const showFrame = (frame) => {
+    if (!frame || !isIntroOpen()) return;
+    imgEl.src = frame.url;
+    imgEl.alt = `${frame.title} — The Dov Archive`;
+    imgEl.classList.add('is-ready');
+  };
+
+  const ensureLoop = () => {
+    if (introReelTimer || readyFrames.length < 2 || !isIntroOpen()) return;
+    introReelTimer = window.setInterval(() => {
+      if (!isIntroOpen() || readyFrames.length < 2) {
+        stopIntroReel();
+        return;
+      }
+      frameIdx = (frameIdx + 1) % readyFrames.length;
+      showFrame(readyFrames[frameIdx]);
+    }, stepMs);
+  };
+
+  pool.forEach((item) => {
+    const pre = new Image();
+    pre.decoding = 'async';
+    pre.onload = () => {
+      if (!isIntroOpen() || pre.naturalWidth <= 0) return;
+      readyFrames.push(item);
+      if (!started) {
+        started = true;
+        frameIdx = 0;
+        showFrame(readyFrames[0]);
+      }
+      ensureLoop();
+    };
+    pre.src = item.url;
+  });
+}
+
+function dismissIntroScreen() {
+  if (!isIntroOpen()) return;
+  stopIntroReel();
+  try {
+    sessionStorage.setItem('dov_intro_seen', '1');
+  } catch {}
+
+  // Strip ?intro=1 if present so refreshes stay inside the archive
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('intro')) {
+      url.searchParams.delete('intro');
+      window.history.replaceState({}, '', url.toString());
+    }
+  } catch {}
+
+  const screen = document.getElementById('intro-screen');
+  if (introDismissTimer) window.clearTimeout(introDismissTimer);
+  if (screen) {
+    screen.classList.add('is-exiting');
+    introDismissTimer = window.setTimeout(() => {
+      document.body.classList.remove('is-intro-open');
+      screen.classList.remove('is-exiting');
+      setCard3DAutoRotate(true);
+    }, 420);
+  } else {
+    document.body.classList.remove('is-intro-open');
+    setCard3DAutoRotate(true);
+  }
+}
+
 async function loadData() {
   state.loading = true;
   state.loadError = null;
@@ -4958,6 +5074,10 @@ async function loadData() {
     state.artworks = data.artworks;
     state.loading = false;
     renderApp();
+    if (isIntroOpen()) {
+      setCard3DAutoRotate(false);
+      startIntroReel(state.artworks);
+    }
 
     // Support direct share links like ?plate=<id>
     const plateParam = new URLSearchParams(window.location.search).get('plate');
@@ -4973,6 +5093,17 @@ async function loadData() {
 }
 
 function bindEvents() {
+  const introExploreBtn = document.getElementById('intro-explore-btn');
+  const introReelStage = document.getElementById('intro-reel-stage');
+  introExploreBtn?.addEventListener('click', dismissIntroScreen);
+  introReelStage?.addEventListener('click', dismissIntroScreen);
+  introReelStage?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      dismissIntroScreen();
+    }
+  });
+
   const sidebarBackdrop = document.getElementById('sidebar-backdrop');
   const sidebarOpenBtn = document.getElementById('sidebar-open-btn');
   const sidebarCollapseBtn = document.getElementById('sidebar-collapse-btn');
@@ -6870,6 +7001,13 @@ function bindEvents() {
   });
 
   window.addEventListener('keydown', (e) => {
+    if (isIntroOpen()) {
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        e.preventDefault();
+        dismissIntroScreen();
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       if (state.inquiryId) closeInquiryModal();
       else if (state.lightboxCropping) {
@@ -6928,8 +7066,10 @@ async function init() {
   onAuthChange((_event, session) => refreshAuthAndUI(session));
 
   if (state.auth.notAllowlisted || state.auth.error) {
+    dismissIntroScreen();
     openAuthModal();
   } else if (new URLSearchParams(window.location.search).get('curator') === '1' && !state.auth.isCurator) {
+    dismissIntroScreen();
     openAuthModal();
   }
 }

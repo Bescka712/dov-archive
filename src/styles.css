@@ -6635,4 +6635,189 @@ body[data-view='exhibition'] .masthead-copy {
   }
 }
 
+/* ==========================================================================
+   Full-Viewport Intro Poster Screen (inspired by mauricehaas.ch)
+   Monumental THE DOV on top, italic ARCHIVE on bottom, flashing artwork GIF
+   centered in raw white space + Explore The Archive capsule button.
+   ========================================================================== */
+
+body.is-intro-open {
+  overflow: hidden;
+}
+
+.intro-screen {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  height: 100vh;
+  height: 100dvh;
+  width: 100%;
+  background: #ffffff;
+  color: #000000;
+  overflow: hidden;
+  opacity: 1;
+  transition: opacity 0.42s var(--ease);
+}
+
+body.is-intro-open .intro-screen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(0.85rem, 2.8vh, 2.25rem) clamp(0.9rem, 3vw, 2.5rem);
+}
+
+.intro-screen.is-exiting {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.intro-word {
+  width: 100%;
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+  position: relative;
+  z-index: 3;
+  flex-shrink: 0;
+}
+
+.intro-word-top span {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: clamp(3.25rem, min(14.8vw, 15.8vh), 12.2rem);
+  line-height: 0.84;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: #000000;
+}
+
+.intro-word-bottom .intro-archive-word {
+  display: block;
+  font-family: var(--font-sans);
+  font-style: italic;
+  font-weight: 700;
+  font-size: clamp(3.25rem, min(14.8vw, 15.8vh), 12.2rem);
+  line-height: 0.84;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: #000000;
+  padding-right: 0.05em;
+}
+
+.intro-center-col {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(0.95rem, 2.4vh, 1.75rem);
+  padding: clamp(0.6rem, 1.8vh, 1.35rem) 0;
+  position: relative;
+  z-index: 2;
+}
+
+.intro-reel-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: min(82vw, 560px);
+  max-height: min(55dvh, 480px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: transparent;
+}
+
+.intro-reel-img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+  border-radius: 0;
+  box-shadow: none;
+  opacity: 0;
+  transition: opacity 0.35s var(--ease), border-radius 0.38s var(--ease);
+}
+
+.intro-reel-img.is-ready {
+  opacity: 1;
+}
+
+.intro-explore-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  padding: 0.56rem 1.5rem;
+  border-radius: 999px;
+  border: 1px solid #000000;
+  background: #ffffff;
+  color: #000000;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  font-weight: 500;
+  letter-spacing: 0.025em;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.2s var(--ease), color 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+
+.intro-explore-arrow {
+  display: inline-block;
+  transition: transform 0.22s var(--ease);
+}
+
+.intro-explore-btn:active {
+  background: #000000;
+  color: #ffffff;
+}
+
+@media (hover: hover) {
+  .intro-reel-stage:hover .intro-reel-img {
+    border-radius: 1rem;
+  }
+
+  .intro-explore-btn:hover {
+    background: var(--accent);
+    color: #000000;
+    border-color: #000000;
+  }
+
+  .intro-explore-btn:hover .intro-explore-arrow {
+    transform: translateX(3px);
+  }
+}
+
+@media (max-width: 640px) {
+  body.is-intro-open .intro-screen {
+    padding: max(1rem, env(safe-area-inset-top, 1rem)) 1rem max(1.1rem, env(safe-area-inset-bottom, 1.1rem));
+  }
+
+  .intro-word-top span,
+  .intro-word-bottom .intro-archive-word {
+    font-size: clamp(2.85rem, 15.8vw, 4.5rem);
+  }
+
+  .intro-reel-stage {
+    width: min(86vw, 340px);
+    max-height: min(50dvh, 410px);
+  }
+
+  .intro-explore-btn {
+    padding: 0.58rem 1.45rem;
+    font-size: 0.84rem;
+  }
+}
+
+
 

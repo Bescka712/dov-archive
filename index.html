@@ -23,6 +23,50 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400;1,9..40,500;1,9..40,600;1,9..40,700&family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
 </head>
 <body>
+  <script>
+    (function () {
+      try {
+        var p = new URLSearchParams(window.location.search);
+        var forceIntro = p.get('intro') === '1';
+        var skip =
+          !forceIntro &&
+          (p.has('plate') ||
+            p.has('curator') ||
+            p.has('layout') ||
+            sessionStorage.getItem('dov_intro_seen') === '1');
+        if (!skip) document.body.classList.add('is-intro-open');
+      } catch (e) {}
+    })();
+  </script>
+
+  <section id="intro-screen" class="intro-screen" aria-label="Welcome to The Dov Archive">
+    <div class="intro-word intro-word-top" aria-hidden="true">
+      <span id="intro-top-word">THE DOV</span>
+    </div>
+
+    <div class="intro-center-col">
+      <div
+        id="intro-reel-stage"
+        class="intro-reel-stage protected-media"
+        role="button"
+        tabindex="0"
+        aria-label="Enter The Dov Archive"
+      >
+        <img id="intro-reel-img" class="intro-reel-img" alt="Selected artwork from The Dov Archive" draggable="false" />
+        <span class="img-protect-shield" aria-hidden="true"></span>
+      </div>
+
+      <button id="intro-explore-btn" class="intro-explore-btn" type="button">
+        <span>Explore The Archive</span>
+        <span class="intro-explore-arrow" aria-hidden="true">→</span>
+      </button>
+    </div>
+
+    <div class="intro-word intro-word-bottom" aria-hidden="true">
+      <em class="intro-archive-word">ARCHIVE</em>
+    </div>
+  </section>
+
   <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
   <div class="app-shell">
