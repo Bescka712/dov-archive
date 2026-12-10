@@ -883,7 +883,6 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
     >
       <div class="cosmos-plate-media protected-media${model3d ? ' is-3d-media' : ''}">
         ${item.favorite ? '<span class="cosmos-star" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
-        ${render360Badge(item, 'is-corner-tr')}
         ${mediaHtml}
         <div class="cosmos-plate-overlay" aria-hidden="true">
           <div class="cosmos-overlay-top">
@@ -1297,7 +1296,6 @@ function renderExhibitionView(items) {
               <div class="plate-col">
                 <figure class="plate-frame${model3d ? ' is-3d-plate' : ''}" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button" aria-label="Inspect ${esc(item.title)}">
                   <div class="plate-img-wrap protected-media${model3d ? ' is-3d-media' : ''}">
-                    ${render360Badge(item, 'is-corner-tl')}
                     ${editorialMediaHtml}
                   </div>
                   <figcaption class="plate-caption-bar">
@@ -1525,7 +1523,6 @@ function renderYearsView(items) {
                 return `
                 <article class="shelf-card${model3d ? ' is-3d-plate' : ''}" data-open-lightbox="${esc(item.id)}" tabindex="0" role="button">
                   <div class="shelf-card-mat protected-media${model3d ? ' is-3d-media' : ''}">
-                    ${render360Badge(item, 'is-corner-tr')}
                     ${shelfMediaHtml}
                   </div>
                   <div class="shelf-card-meta">
