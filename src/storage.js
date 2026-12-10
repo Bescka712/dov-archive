@@ -890,20 +890,33 @@ export function hasSavedOriginalPhoto(item) {
 }
 
 export async function replaceArtworkPrimaryImage(item, processed, localList) {
-  const studioPatch = {
-    ...(item.metadata?.studio || {}),
-    autoPolished: true,
-    tilt: 0,
-    trim: 0,
-  };
-  if (processed.backdrop) studioPatch.backdrop = processed.backdrop;
-  if (processed.backdropMode) studioPatch.backdropMode = processed.backdropMode;
-  if (processed.paperFlatness) studioPatch.paperFlatness = processed.paperFlatness;
-  if (processed.cutoutSensitivity) studioPatch.cutoutSensitivity = processed.cutoutSensitivity;
-  if (processed.frame) studioPatch.frame = processed.frame;
-  if ('crop' in processed) {
-    if (processed.crop) studioPatch.crop = processed.crop;
-    else delete studioPatch.crop;
+  let studioPatch;
+  if (processed.studio && typeof processed.studio === 'object') {
+    studioPatch = {
+      ...processed.studio,
+      bakedUnified: true,
+    };
+    if (!studioPatch.crop) delete studioPatch.crop;
+    if (!studioPatch.backdrop || studioPatch.backdrop === 'none') delete studioPatch.backdrop;
+    delete studioPatch.frame;
+    delete studioPatch.backdropMode;
+    delete studioPatch.cutoutSensitivity;
+  } else {
+    studioPatch = {
+      ...(item.metadata?.studio || {}),
+      autoPolished: true,
+      tilt: 0,
+      trim: 0,
+    };
+    if (processed.backdrop) studioPatch.backdrop = processed.backdrop;
+    if (processed.paperFlatness) studioPatch.paperFlatness = processed.paperFlatness;
+    if ('crop' in processed) {
+      if (processed.crop) studioPatch.crop = processed.crop;
+      else delete studioPatch.crop;
+    }
+    delete studioPatch.frame;
+    delete studioPatch.backdropMode;
+    delete studioPatch.cutoutSensitivity;
   }
 
   const nextMeta = {
@@ -913,7 +926,7 @@ export async function replaceArtworkPrimaryImage(item, processed, localList) {
     studio: studioPatch,
   };
 
-  // Preserve the untouched original camera photo so the curator can always restore or re-frame later
+  // Preserve the untouched original camera photo so the curator can always restore or re-edit non-destructively
   if (isCloudConfigured) {
     if (!nextMeta.originalImagePath && item.imagePath && !/^(https?:|data:|\/)/i.test(item.imagePath)) {
       nextMeta.originalImagePath = item.imagePath;
@@ -999,17 +1012,7 @@ export async function restoreArtworkOriginalImage(item, localList) {
   if (!hasSavedOriginalPhoto(item)) throw new Error('No saved original photo backup found for this artwork.');
 
   const nextMeta = { ...(item.metadata || {}) };
-  const nextStudio = { ...(nextMeta.studio || {}) };
-  delete nextStudio.backdrop;
-  delete nextStudio.backdropMode;
-  delete nextStudio.paperFlatness;
-  delete nextStudio.cutoutSensitivity;
-  delete nextStudio.frame;
-  delete nextStudio.crop;
-  nextStudio.autoPolished = false;
-  nextStudio.tilt = 0;
-  nextStudio.trim = 0;
-  nextMeta.studio = nextStudio;
+  delete nextMeta.studio;
 
   if (Array.isArray(nextMeta.angles)) {
     const serialized = serializeAnglesForStorage(nextMeta.angles);
@@ -1283,51 +1286,5 @@ export async function persistGenerated3DModel(artworkId, year, modelUrl, info = 
     inputCount,
   });
 }
-
-export async function requestStudioCutoutBlob(imageUrl, { sensitivity = 'high' } = {}) {
-  const authHeaders = await getCuratorAuthHeaders();
-  const res = await fetch('/api/studio-backdrop', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeaders,
-    },
-    body: JSON.stringify({ imageUrl, sensitivity }),
-  });
-
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    const err = new Error(
-      'AI background isolation (/api/studio-backdrop) runs on your deployed Vercel site. Using Uniform Mat mode locally.'
-    );
-    err.code = 'API_UNAVAILABLE';
-    throw err;
-  }
-
-  const body = await res.json();
-  if (!res.ok || !body?.cutoutUrl) {
-    const err = new Error(body?.error || `Could not isolate artwork background (HTTP ${res.status}).`);
-    err.code = body?.code || 'CUTOUT_ERROR';
-    throw err;
-  }
-
-  // Fetch transparent cutout PNG directly from fal.media (CORS-enabled), with server proxy fallback
-  try {
-    const directRes = await fetch(body.cutoutUrl, { mode: 'cors' });
-    if (directRes.ok) {
-      return { blob: await directRes.blob(), model: body.model || 'fal-ai/birefnet/v2' };
-    }
-  } catch {
-    // Fall through to proxy
-  }
-
-  const params = new URLSearchParams({ action: 'proxy', url: body.cutoutUrl });
-  const proxyRes = await fetch(`/api/studio-backdrop?${params.toString()}`, { headers: authHeaders });
-  if (!proxyRes.ok) {
-    throw new Error(`Could not download cutout image (HTTP ${proxyRes.status}).`);
-  }
-  return { blob: await proxyRes.blob(), model: body.model || 'fal-ai/birefnet/v2' };
-}
-
 
 
