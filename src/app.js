@@ -589,14 +589,16 @@ function renderChrome() {
       ? years[0]
       : `${years[0]}–${years[years.length - 1]}`
     : 'OPEN';
-  const workWord = indexed.length === 1 ? 'Work' : 'Works';
+  const volumes = new Set(indexed.map((x) => x.ageClass.code)).size;
+  const volWord = volumes === 1 ? 'VOLUME' : 'VOLUMES';
+  const workWord = indexed.length === 1 ? 'WORK' : 'WORKS';
   const soldCount = indexed.filter((x) => x.acquisition?.sold).length;
   const availCount = Math.max(0, indexed.length - soldCount);
 
   document.getElementById('masthead-kicker').textContent =
-    `${span} · ${indexed.length} ${workWord}`;
+    `EXHIBITION · ${span} · ${volumes} AGE ${volWord}`;
   document.getElementById('masthead-title').innerHTML =
-    `<span class="masthead-brand-text">THE ${esc(name.toUpperCase())} <em class="masthead-archive-italic">ARCHIVE</em></span>`;
+    `<span class="masthead-brand-text">THE ${esc(name.toUpperCase())} <em class="masthead-archive-italic">ARCHIVE</em></span><span class="masthead-count-pill">${indexed.length} ${workWord}</span>`;
   document.getElementById('masthead-subtitle').textContent = state.profile.subtitle;
 
   const statsEl = document.getElementById('masthead-stats');
@@ -979,40 +981,69 @@ function renderCosmosDock(items, timelineYears = []) {
       data-exhibition-layout="canvas"
       class="cosmos-pill-btn ${layout === 'canvas' ? 'is-active' : ''}"
       aria-pressed="${layout === 'canvas'}"
-    >Canvas</button>
+    >
+      <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+        <rect x="1" y="1" width="3.3" height="6.5" rx="0.5" />
+        <rect x="5.4" y="1" width="3.3" height="4" rx="0.5" />
+        <rect x="9.7" y="1" width="3.3" height="7.5" rx="0.5" />
+        <rect x="1" y="9" width="3.3" height="4" rx="0.5" />
+        <rect x="5.4" y="6.5" width="3.3" height="6.5" rx="0.5" />
+        <rect x="9.7" y="10" width="3.3" height="3" rx="0.5" />
+      </svg>
+      <span>Canvas</span>
+    </button>
     <button
       id="layout-timeline-btn"
       type="button"
       data-exhibition-layout="timeline"
       class="cosmos-pill-btn ${layout === 'timeline' ? 'is-active' : ''}"
       aria-pressed="${layout === 'timeline'}"
-    >Timeline</button>
+    >
+      <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+        <line x1="2.5" y1="1.5" x2="2.5" y2="12.5" />
+        <circle cx="2.5" cy="3.5" r="1.4" fill="currentColor" stroke="none" />
+        <circle cx="2.5" cy="10" r="1.4" fill="currentColor" stroke="none" />
+        <rect x="6" y="1.5" width="7" height="4.2" rx="0.6" />
+        <rect x="6" y="8" width="7" height="4.2" rx="0.6" />
+      </svg>
+      <span>Timeline</span>
+    </button>
     <button
       id="layout-editorial-btn"
       type="button"
       data-exhibition-layout="editorial"
       class="cosmos-pill-btn ${layout === 'editorial' ? 'is-active' : ''}"
       aria-pressed="${layout === 'editorial'}"
-    >Editorial</button>
+    >
+      <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+        <rect x="1" y="1.5" width="6.2" height="5" rx="0.5" />
+        <line x1="9" y1="2.7" x2="13" y2="2.7" />
+        <line x1="9" y1="5.2" x2="12.2" y2="5.2" />
+        <rect x="6.8" y="8" width="6.2" height="4.5" rx="0.5" />
+        <line x1="1" y1="9.2" x2="5" y2="9.2" />
+        <line x1="1" y1="11.5" x2="4.2" y2="11.5" />
+      </svg>
+      <span>Editorial</span>
+    </button>
   `;
 
   document.getElementById('cosmos-dock-sort').innerHTML = `
     <button
       type="button"
       data-quick-sort="date-desc"
-      class="cosmos-sort-link ${sort === 'date-desc' ? 'is-active' : ''}"
+      class="cosmos-pill-btn ${sort === 'date-desc' ? 'is-active' : ''}"
       aria-pressed="${sort === 'date-desc'}"
     >Newest</button>
     <button
       type="button"
       data-quick-sort="date-asc"
-      class="cosmos-sort-link ${sort === 'date-asc' ? 'is-active' : ''}"
+      class="cosmos-pill-btn ${sort === 'date-asc' ? 'is-active' : ''}"
       aria-pressed="${sort === 'date-asc'}"
     >Oldest</button>
     <button
       type="button"
       data-quick-sort="color"
-      class="cosmos-sort-link ${sort === 'color' ? 'is-active' : ''}"
+      class="cosmos-pill-btn ${sort === 'color' ? 'is-active' : ''}"
       aria-pressed="${sort === 'color'}"
       title="Arrange artworks across the pigment color spectrum"
     >
@@ -1026,10 +1057,18 @@ function renderCosmosDock(items, timelineYears = []) {
     <button
       type="button"
       data-quick-sort="random"
-      class="cosmos-sort-link ${sort === 'random' ? 'is-active' : ''}"
+      class="cosmos-pill-btn ${sort === 'random' ? 'is-active' : ''}"
       aria-pressed="${sort === 'random'}"
       title="Shuffle artworks — click again for a new arrangement"
-    >Shuffle</button>
+    >
+      <svg class="seg-icon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+        <path d="M1.5 4h2.2c1.2 0 1.8.8 2.6 2l1.4 2c.8 1.2 1.4 2 2.6 2h2.2" />
+        <path d="M10.8 8.3 12.5 10l-1.7 1.7" />
+        <path d="M1.5 10h2.2c1.2 0 1.8-.8 2.6-2l1.4-2c.8-1.2 1.4-2 2.6-2h2.2" />
+        <path d="M10.8 2.3 12.5 4l-1.7 1.7" />
+      </svg>
+      <span>Shuffle</span>
+    </button>
   `;
 
   const subjectCounts = new Map();
@@ -1044,23 +1083,22 @@ function renderCosmosDock(items, timelineYears = []) {
 
   const activeSubjects = getSortedSubjects().filter((s) => (subjectCounts.get(s.id) || 0) > 0);
   const activeAges = state.taxonomy.ageClasses.filter((c) => (ageCounts.get(c.code) || 0) > 0);
-  const activeFilterCount =
+  const drawerFilterCount =
     (state.filterAge !== 'all' ? 1 : 0) +
-    (state.filterSubject !== 'all' ? 1 : 0) +
-    (state.search.trim() !== '' ? 1 : 0);
-  const hasActiveFilters = activeFilterCount > 0;
+    (state.filterSubject !== 'all' ? 1 : 0);
+  const hasActiveFilters = drawerFilterCount > 0 || state.search.trim() !== '';
 
   const filterToggleBtn = document.getElementById('cosmos-filter-toggle');
   const filterBadge = document.getElementById('cosmos-filter-badge');
   const filterDrawer = document.getElementById('cosmos-filter-drawer');
   if (filterToggleBtn) {
     filterToggleBtn.classList.toggle('is-open', state.cosmosFilterOpen);
-    filterToggleBtn.classList.toggle('has-active', hasActiveFilters);
+    filterToggleBtn.classList.toggle('has-active', drawerFilterCount > 0);
     filterToggleBtn.setAttribute('aria-expanded', String(state.cosmosFilterOpen));
   }
   if (filterBadge) {
-    filterBadge.hidden = !hasActiveFilters;
-    filterBadge.textContent = hasActiveFilters ? String(activeFilterCount) : '';
+    filterBadge.hidden = drawerFilterCount === 0;
+    filterBadge.textContent = drawerFilterCount > 0 ? String(drawerFilterCount) : '';
   }
   if (filterDrawer) {
     filterDrawer.hidden = !state.cosmosFilterOpen;

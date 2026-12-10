@@ -5965,7 +5965,7 @@ body[data-view='exhibition'] .site-header .container {
   font-size: 0.62rem;
 }
 
-/* Crisp sticky top header bar with pinned active images.ch pill */
+/* Crisp sticky top header bar with outlined images.ch capsule pills */
 .site-header {
   border-bottom: 1px solid var(--rule-strong);
   background: var(--bg);
@@ -5977,24 +5977,25 @@ body[data-view='exhibition'] .header-inner {
 }
 
 .site-header .main-nav {
-  gap: 0.55rem;
+  gap: 0.42rem;
 }
 
 @media (min-width: 768px) {
   .site-header .main-nav {
-    gap: 0.85rem;
+    gap: 0.5rem;
   }
 }
 
 .site-header .nav-link {
-  border: 1px solid transparent;
-  background: transparent;
-  padding: 0.3rem 0.82rem;
-  font-size: 0.78rem;
-  font-weight: 400;
-  letter-spacing: 0.01em;
-  text-transform: none;
-  color: var(--ink-secondary);
+  border: 1px solid var(--rule-strong);
+  background: var(--bg);
+  padding: 0.34rem 0.92rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink);
 }
 
 .site-header .nav-link:hover {
@@ -6007,7 +6008,7 @@ body[data-view='exhibition'] .header-inner {
   background: var(--ink);
   color: var(--bg);
   border-color: var(--ink);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .site-header .nav-link.is-active:hover {
@@ -6017,16 +6018,19 @@ body[data-view='exhibition'] .header-inner {
 
 .sidebar-menu-pill {
   border-color: var(--rule-strong);
-  text-transform: none;
-  letter-spacing: 0.01em;
-  font-size: 0.76rem;
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.72rem;
+  font-weight: 500;
 }
 
 .header-actions .btn-ghost {
-  text-transform: none;
-  letter-spacing: 0.01em;
-  font-size: 0.76rem;
-  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.72rem;
+  color: var(--ink);
 }
 
 .header-actions .btn-ghost:hover:not(:disabled) {
@@ -6035,65 +6039,81 @@ body[data-view='exhibition'] .header-inner {
   color: #000000;
 }
 
-/* Airy, crisp masthead */
+/* Crisp black-ruled masthead matching Images Vevey pills */
 .masthead {
-  padding: clamp(2.1rem, 4.4vw, 3.5rem) 0 clamp(1.65rem, 3.2vw, 2.5rem);
+  padding: clamp(1.35rem, 2.5vw, 2.05rem) 0 clamp(1.25rem, 2.3vw, 1.85rem);
   border-bottom: 1px solid var(--rule-strong);
 }
 
 body[data-view='exhibition'] .masthead {
-  padding: clamp(2rem, 4vw, 3.35rem) 0 clamp(1.65rem, 3vw, 2.45rem);
+  padding: clamp(1.3rem, 2.4vw, 1.95rem) 0 clamp(1.2rem, 2.2vw, 1.8rem);
   border-bottom: 1px solid var(--rule-strong);
 }
 
 .masthead-kicker,
 body[data-view='exhibition'] .masthead-kicker {
-  font-family: var(--font-sans);
-  font-size: 0.78rem;
-  font-weight: 400;
-  letter-spacing: 0.01em;
-  text-transform: none;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--ink-muted);
-  margin: 0 0 0.5rem;
+  margin: 0 0 0.42rem;
 }
 
 .masthead-title,
 body[data-view='exhibition'] .masthead-title {
-  font-size: clamp(2rem, 3.7vw, 3.25rem);
+  font-size: clamp(1.95rem, 3.4vw, 2.95rem);
   line-height: 0.98;
-  letter-spacing: -0.036em;
+  letter-spacing: -0.034em;
+}
+
+.masthead-count-pill {
+  border: 1px solid var(--rule-strong);
+}
+
+.festival-status-pill {
+  border: 1px solid var(--rule-strong);
 }
 
 .masthead-subtitle {
-  font-size: 0.88rem;
-  line-height: 1.55;
+  font-size: 0.86rem;
+  line-height: 1.5;
   color: var(--ink-secondary);
-  max-width: 39ch;
+  max-width: 40ch;
 }
 
 body[data-view='exhibition'] .masthead-credits {
   margin-top: 0;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.85rem 1.75rem;
 }
 
 body[data-view='exhibition'] .masthead-credit-col.is-stats {
-  display: none;
+  display: flex;
 }
 
 body[data-view='exhibition'] .masthead-copy {
-  align-items: flex-end;
-  gap: 1.15rem 3rem;
+  align-items: center;
+  gap: 1rem 2.5rem;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   body[data-view='exhibition'] .masthead-copy {
     flex-direction: column;
     align-items: flex-start;
-    gap: 0.9rem;
+    gap: 0.85rem;
+  }
+
+  body[data-view='exhibition'] .masthead-credits {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: flex-start;
+    gap: 0.75rem;
   }
 }
 
-/* Calm, crisp black-ruled single-row Exhibition bar + NeoNeo collapsible Filter drawer */
+/* Crisp black-ruled 3-zone Exhibition menubar + collapsible Filter drawer */
 .cosmos-float-dock {
   position: relative !important;
   top: auto !important;
@@ -6109,15 +6129,17 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-float-dock {
 }
 
 .cosmos-dock-row {
+  display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 0.85rem 1.5rem;
-  padding: 0.95rem 0;
+  gap: 0.65rem 0.9rem;
+  padding: 0.8rem 0;
   border-bottom: 1px solid var(--rule-strong);
 }
 
 body[data-view='exhibition'][data-layout='canvas'] .cosmos-dock-row {
-  padding: 0.95rem clamp(1.25rem, 3.6vw, 3.5rem);
+  padding: 0.8rem clamp(1.25rem, 3.6vw, 3.5rem);
 }
 
 .cosmos-pill-group {
@@ -6126,71 +6148,58 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-dock-row {
   box-shadow: none;
   padding: 3px;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .cosmos-pill-btn {
-  padding: 0.34rem 0.88rem;
-  font-size: 0.76rem;
-  font-weight: 400;
-  letter-spacing: 0.01em;
-  text-transform: none;
-  color: var(--ink-secondary);
+  padding: 0.34rem 0.74rem;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  font-weight: 500;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  color: var(--ink);
 }
 
 .cosmos-pill-btn.is-active {
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.cosmos-dock-row > .cosmos-search-pill {
+  background: var(--bg);
+  border: 1px solid var(--rule-strong);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  flex: 1 1 190px;
+  min-width: 155px;
+  max-width: 340px;
+  height: 36px;
 }
 
 .cosmos-dock-right {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.85rem 1.35rem;
-}
-
-.cosmos-sort-strip {
-  display: inline-flex;
-  align-items: center;
-  gap: 1.05rem;
-  flex-wrap: wrap;
-}
-
-.cosmos-sort-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.38rem;
-  padding: 0.2rem 0;
-  font-family: var(--font-sans);
-  font-size: 0.8rem;
-  font-weight: 400;
-  color: var(--ink-muted);
-  border-bottom: 1.5px solid transparent;
-  transition: color 0.18s var(--ease), border-color 0.18s var(--ease);
-}
-
-.cosmos-sort-link:hover {
-  color: var(--ink);
-}
-
-.cosmos-sort-link.is-active {
-  color: var(--ink);
-  font-weight: 500;
-  border-bottom-color: var(--ink);
+  gap: 0.55rem;
 }
 
 .cosmos-filter-btn {
   display: inline-flex;
   align-items: center;
-  gap: 0.42rem;
-  padding: 0.36rem 0.92rem;
+  gap: 0.38rem;
+  height: 36px;
+  padding: 0 0.84rem;
   border-radius: 999px;
   border: 1px solid var(--rule-strong);
   background: var(--bg);
   color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 0.78rem;
-  font-weight: 400;
-  line-height: 1.15;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  font-weight: 500;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  line-height: 1;
   transition: background-color 0.18s var(--ease), color 0.18s var(--ease), border-color 0.18s var(--ease);
 }
 
@@ -6198,12 +6207,12 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-dock-row {
   background: var(--ink);
   color: var(--bg);
   border-color: var(--ink);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .cosmos-filter-btn.has-active:not(.is-open) {
   border-color: var(--ink);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .cosmos-filter-badge {
@@ -6217,7 +6226,7 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-dock-row {
   background: var(--accent);
   color: #000000;
   font-family: var(--font-mono);
-  font-size: 0.65rem;
+  font-size: 0.63rem;
   font-weight: 600;
   line-height: 1;
 }
@@ -6232,7 +6241,7 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-dock-row {
   transform: rotate(180deg);
 }
 
-/* NeoNeo-inspired slide-open Filter drawer */
+/* NeoNeo-inspired slide-open Filter drawer (Themes & Age) */
 .cosmos-filter-drawer {
   border-bottom: 1px solid var(--rule-strong);
   background: var(--bg);
@@ -6241,23 +6250,12 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-dock-row {
 .cosmos-filter-drawer-inner {
   display: flex;
   flex-direction: column;
-  gap: 1.15rem;
-  padding: 1.35rem 0 1.55rem;
+  gap: 1.05rem;
+  padding: 1.2rem 0 1.4rem;
 }
 
 body[data-view='exhibition'][data-layout='canvas'] .cosmos-filter-drawer-inner {
-  padding: 1.35rem clamp(1.25rem, 3.6vw, 3.5rem) 1.55rem;
-}
-
-.cosmos-filter-drawer .cosmos-search-pill {
-  background: var(--bg);
-  border: 1px solid var(--rule-strong);
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  max-width: 360px;
-  height: 38px;
-  flex: 0 0 auto;
+  padding: 1.2rem clamp(1.25rem, 3.6vw, 3.5rem) 1.4rem;
 }
 
 .cosmos-filter-drawer .cosmos-dock-sub {
@@ -6694,33 +6692,42 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-filter-drawer-inner {
 
   .site-header .main-nav {
     padding-top: 0.45rem;
-    gap: 0.25rem;
+    gap: 0.28rem;
     justify-content: space-between;
   }
 
   .site-header .nav-link {
-    padding: 0.26rem 0.68rem;
-    font-size: 0.74rem;
+    padding: 0.25rem 0.56rem;
+    font-size: 0.64rem;
+    letter-spacing: 0.04em;
   }
 
   .cosmos-dock-row {
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 0.55rem;
+  }
+
+  .cosmos-dock-row > .cosmos-search-pill {
+    max-width: 100%;
+    width: 100%;
+    flex: 1 1 100%;
   }
 
   .cosmos-dock-right {
     width: 100%;
     justify-content: space-between;
-    gap: 0.65rem;
+    gap: 0.45rem;
   }
 
-  .cosmos-sort-strip {
-    gap: 0.85rem;
+  .cosmos-pill-btn {
+    padding: 0.3rem 0.56rem;
+    font-size: 0.64rem;
   }
 
-  .cosmos-filter-drawer .cosmos-search-pill {
-    max-width: 100%;
-    width: 100%;
+  .cosmos-filter-btn {
+    height: 34px;
+    padding: 0 0.68rem;
+    font-size: 0.64rem;
   }
 
   .cosmos-plate {
