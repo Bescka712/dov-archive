@@ -61,20 +61,12 @@
 
       <div class="sidebar-divider" aria-hidden="true"></div>
 
-      <div class="sidebar-nav-group" role="group" aria-label="Exhibition layouts">
-        <button class="sidebar-pill is-layout-active" type="button" data-sidebar-layout="canvas">Canvas</button>
-        <button class="sidebar-pill" type="button" data-sidebar-layout="timeline">Timeline</button>
-        <button class="sidebar-pill" type="button" data-sidebar-layout="editorial">Editorial</button>
-      </div>
-
-      <div class="sidebar-divider" aria-hidden="true"></div>
-
-      <div class="sidebar-nav-group">
-        <button id="open-deposit-btn" class="sidebar-pill is-emerald" type="button" hidden>+ Deposit</button>
-        <button id="open-settings-btn" class="sidebar-pill" type="button" hidden>Settings</button>
-        <button id="share-archive-btn" class="sidebar-pill" type="button" title="Copy shareable archive link">Share Archive ↗</button>
-        <button id="sidebar-curator-btn" class="sidebar-pill" type="button">Curator Sign In</button>
-        <button id="sign-out-btn" class="sidebar-pill" type="button" hidden title="Exit Curator Mode">Sign Out</button>
+      <div class="sidebar-quiet-group">
+        <button id="open-deposit-btn" class="sidebar-quiet-link is-emerald" type="button" hidden><span class="sidebar-emerald-dot" aria-hidden="true"></span>+ Deposit Artwork</button>
+        <button id="open-settings-btn" class="sidebar-quiet-link" type="button" hidden>Settings</button>
+        <button id="share-archive-btn" class="sidebar-quiet-link" type="button" title="Copy shareable archive link">Share Archive ↗</button>
+        <button id="sidebar-curator-btn" class="sidebar-quiet-link" type="button">Curator Sign In</button>
+        <button id="sign-out-btn" class="sidebar-quiet-link" type="button" hidden title="Exit Curator Mode">Sign Out</button>
       </div>
 
       <div class="sidebar-bottom">
@@ -90,7 +82,7 @@
         <div class="container header-inner">
           <div class="header-left">
             <button id="sidebar-open-btn" class="btn btn-sm sidebar-menu-pill" type="button" aria-label="Toggle menu sidebar" aria-controls="festival-sidebar" aria-expanded="true">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                 <line x1="2.5" y1="4.5" x2="13.5" y2="4.5" stroke-linecap="round" />
                 <line x1="2.5" y1="8" x2="13.5" y2="8" stroke-linecap="round" />
                 <line x1="2.5" y1="11.5" x2="13.5" y2="11.5" stroke-linecap="round" />
@@ -118,7 +110,7 @@
             <button id="topbar-deposit-btn" class="btn btn-primary btn-sm" type="button" hidden>+ Deposit</button>
             <button id="topbar-share-btn" class="btn btn-ghost btn-sm" type="button" title="Copy shareable archive link">Share ↗</button>
             <button id="theme-toggle-btn" class="btn btn-ghost theme-toggle-btn" type="button" aria-label="Toggle color theme" title="Toggle Day / Night gallery">
-              <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                 <circle cx="10" cy="10" r="7.2" />
                 <path d="M10 2.8A7.2 7.2 0 0 0 10 17.2Z" fill="currentColor" stroke="none" />
               </svg>
@@ -132,7 +124,7 @@
           <div class="container masthead-grid">
             <div class="masthead-copy">
               <div class="masthead-identity">
-                <p id="masthead-kicker" class="masthead-kicker">ARCHIVE · CHILDHOOD WORKS</p>
+                <p id="masthead-kicker" class="masthead-kicker">Archive · Childhood Works</p>
                 <h1 id="masthead-title" class="masthead-title"><span class="masthead-brand-text">THE DOV <em class="masthead-archive-italic">ARCHIVE</em></span></h1>
               </div>
               <div class="masthead-credits">
@@ -185,17 +177,29 @@
         <div id="app-view-container" class="container app-view-container">
           <div id="cosmos-dock" class="cosmos-float-dock" hidden>
             <div class="cosmos-dock-row">
-              <div id="cosmos-dock-views" class="cosmos-pill-group is-glass" role="group" aria-label="Homepage view"></div>
-              <label class="cosmos-search-pill is-glass" aria-label="Search artworks">
-                <svg class="cosmos-search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                  <circle cx="7" cy="7" r="4.8" />
-                  <line x1="10.7" y1="10.7" x2="14" y2="14" stroke-linecap="round" />
-                </svg>
-                <input id="cosmos-search-input" class="cosmos-search-input" type="search" placeholder="Search works…" />
-              </label>
-              <div id="cosmos-dock-sort" class="cosmos-pill-group is-glass" role="group" aria-label="Sort artworks"></div>
+              <div id="cosmos-dock-views" class="cosmos-pill-group" role="group" aria-label="Homepage view"></div>
+              <div class="cosmos-dock-right">
+                <div id="cosmos-dock-sort" class="cosmos-sort-strip" role="group" aria-label="Sort artworks"></div>
+                <button id="cosmos-filter-toggle" class="cosmos-filter-btn" type="button" aria-expanded="false" aria-controls="cosmos-filter-drawer">
+                  <span class="cosmos-filter-label">Filter</span>
+                  <span id="cosmos-filter-badge" class="cosmos-filter-badge" hidden></span>
+                  <span class="cosmos-filter-caret" aria-hidden="true">▾</span>
+                </button>
+              </div>
             </div>
-            <div id="cosmos-dock-sub" class="cosmos-dock-sub"></div>
+            <div id="cosmos-filter-drawer" class="cosmos-filter-drawer" hidden>
+              <div class="cosmos-filter-drawer-inner">
+                <label class="cosmos-search-pill" aria-label="Search artworks">
+                  <svg class="cosmos-search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                    <circle cx="7" cy="7" r="4.8" />
+                    <line x1="10.7" y1="10.7" x2="14" y2="14" stroke-linecap="round" />
+                  </svg>
+                  <input id="cosmos-search-input" class="cosmos-search-input" type="search" placeholder="Search works…" />
+                </label>
+                <div id="cosmos-dock-sub" class="cosmos-dock-sub"></div>
+              </div>
+            </div>
+            <div id="cosmos-timeline-jumps-bar" class="cosmos-timeline-jumps-bar" hidden></div>
           </div>
           <div id="app-view"></div>
         </div>
