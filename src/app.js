@@ -167,6 +167,7 @@ const state = {
   sortBy: 'date-desc',
   shuffleOrder: new Map(),
   search: '',
+  cosmosFilterOpen: false,
   settingsTab: 'profile',
   depositTab: 'files', // 'files' | 'drive'
   backdropPrefs: loadBackdropPrefs(),
@@ -603,8 +604,8 @@ function renderChrome() {
   const statsEl = document.getElementById('masthead-stats');
   if (statsEl) {
     statsEl.innerHTML = `
-      <span class="festival-status-pill is-open">${availCount} AVAILABLE</span>
-      <span class="festival-status-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>${soldCount} SOLD</span>
+      <span class="festival-status-pill is-open">${availCount} Available</span>
+      <span class="festival-status-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>${soldCount} Sold</span>
     `;
   }
   const sidebarStatusCounts = document.getElementById('sidebar-status-counts');
@@ -732,15 +733,14 @@ const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'S
 function getEffectiveCanvasWidth() {
   const vw = window.innerWidth || 1280;
   const sidebarOpen = vw >= 960 && !document.body.classList.contains('is-sidebar-collapsed');
-  return sidebarOpen ? Math.max(360, vw - 260) : vw;
+  return sidebarOpen ? Math.max(360, vw - 232) : vw;
 }
 
 function getViewportTier() {
   const w = getEffectiveCanvasWidth();
-  if (w >= 1400) return 'xl';
-  if (w >= 1200) return 'lg';
-  if (w >= 960) return 'md';
-  if (w >= 640) return 'sm';
+  if (w >= 1340) return 'xl';
+  if (w >= 980) return 'lg';
+  if (w >= 580) return 'sm';
   return 'xs';
 }
 
@@ -748,15 +748,15 @@ function getMasonryColCount(mode, itemCount) {
   const w = getEffectiveCanvasWidth();
   let maxCols;
   if (mode === 'canvas') {
-    if (w >= 1360) maxCols = 5;
-    else if (w >= 1020) maxCols = 4;
-    else if (w >= 660) maxCols = 3;
-    else maxCols = 2;
+    if (w >= 1340) maxCols = 4;
+    else if (w >= 980) maxCols = 3;
+    else if (w >= 580) maxCols = 2;
+    else maxCols = 1;
   } else {
     // Timeline sits beside the sticky year rail on >= 960px
-    if (w >= 1280) maxCols = 4;
-    else if (w >= 660) maxCols = 3;
-    else maxCols = 2;
+    if (w >= 1140) maxCols = 3;
+    else if (w >= 600) maxCols = 2;
+    else maxCols = 1;
   }
   return Math.max(1, Math.min(maxCols, itemCount));
 }
@@ -842,17 +842,16 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
   const model3d = getArtworkModel3D(item);
   const imgSrc = colCount <= 2 ? item.imageSrc : item.thumbSrc || item.imageSrc;
   const dateTag = formatMonthTag(item.date, showYear);
-  const metaLine = [model3d ? '◇ 3D · Drag to orbit' : null, dateTag, item.age.short, item.call.subjectLabel]
-    .filter(Boolean)
-    .join(' · ');
+  const yearVal = item.date?.slice(0, 4) || '';
+  const yearLine = [yearVal, item.age?.label].filter(Boolean).join(' · ') || 'Undated';
   const acq = item.acquisition;
-  const acqBadge = acq?.sold
-    ? `<span class="cosmos-acq-pill is-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>`
+  const acqRow = acq?.sold
+    ? `<div class="cosmos-neo-line"><span class="cosmos-neo-key">Status</span>: <span class="cosmos-neo-sold"><span class="sold-dot" aria-hidden="true"></span>Sold</span></div>`
     : acq
-    ? `<span class="cosmos-acq-pill">${esc(acq.priceFormatted)}</span>`
+    ? `<div class="cosmos-neo-line"><span class="cosmos-neo-key">Price</span>: ${esc(acq.priceFormatted)}</div>`
     : '';
   const mobileAcq = acq?.sold
-    ? `<span class="mobile-sold"><span class="sold-dot" aria-hidden="true"></span>SOLD</span>`
+    ? `<span class="mobile-sold"><span class="sold-dot" aria-hidden="true"></span>Sold</span>`
     : acq
     ? esc(acq.priceFormatted)
     : esc([dateTag, item.age.short].filter(Boolean).join(' · '));
@@ -878,22 +877,16 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
       data-open-lightbox="${esc(item.id)}"
       tabindex="0"
       role="button"
-      style="--plate-delay:${Math.min(delayIndex * 26, 260)}ms"
+      style="--plate-delay:${Math.min(delayIndex * 22, 220)}ms"
       aria-label="Inspect ${esc(item.title)} (${esc(item.age.label)}, ${acq?.sold ? 'Sold' : acq?.priceFormatted || ''})"
     >
       <div class="cosmos-plate-media protected-media${model3d ? ' is-3d-media' : ''}">
-        ${item.favorite ? '<span class="cosmos-star" aria-label="Featured highlight" title="Featured highlight">★</span>' : ''}
         ${mediaHtml}
-        <div class="cosmos-plate-overlay" aria-hidden="true">
-          <div class="cosmos-overlay-top">
-            <span class="cosmos-overlay-code">${esc(item.call.code)}</span>
-            ${acqBadge}
-          </div>
-          <div class="cosmos-overlay-bottom">
-            <span class="cosmos-overlay-title">${esc(item.title)}</span>
-            <span class="cosmos-overlay-meta">${esc(metaLine)}</span>
-          </div>
-        </div>
+      </div>
+      <div class="cosmos-plate-overlay" aria-hidden="true">
+        <div class="cosmos-neo-line"><span class="cosmos-neo-key">Work</span>: ${item.favorite ? '★ ' : ''}${esc(item.title)}</div>
+        <div class="cosmos-neo-line"><span class="cosmos-neo-key">Year</span>: ${esc(yearLine)}</div>
+        ${acqRow}
       </div>
       <figcaption class="cosmos-plate-mobile-cap">
         <span class="cosmos-mobile-title">${esc(item.title)}</span>
@@ -1078,95 +1071,143 @@ function renderCosmosDock(items, timelineYears = []) {
     </button>
   `;
 
-  // Visual subject thumbnail chips + compact Age selector pill
-  const subjectRep = new Map();
   const subjectCounts = new Map();
   const ageCounts = new Map();
   let favCount = 0;
   for (const it of allIndexed) {
     const sid = it.call.subjectId;
     subjectCounts.set(sid, (subjectCounts.get(sid) || 0) + 1);
-    if (!subjectRep.has(sid) || it.favorite) {
-      subjectRep.set(sid, it.thumbSrc || it.imageSrc);
-    }
     ageCounts.set(it.ageClass.code, (ageCounts.get(it.ageClass.code) || 0) + 1);
     if (it.favorite) favCount += 1;
   }
 
   const activeSubjects = getSortedSubjects().filter((s) => (subjectCounts.get(s.id) || 0) > 0);
   const activeAges = state.taxonomy.ageClasses.filter((c) => (ageCounts.get(c.code) || 0) > 0);
-  const hasActiveFilters = state.filterAge !== 'all' || state.filterSubject !== 'all' || state.search.trim() !== '';
+  const drawerFilterCount =
+    (state.filterAge !== 'all' ? 1 : 0) +
+    (state.filterSubject !== 'all' ? 1 : 0);
+  const hasActiveFilters = drawerFilterCount > 0 || state.search.trim() !== '';
 
-  const ageSelectHtml =
-    activeAges.length >= 2 || favCount > 0
-      ? `
-        <select id="cosmos-age-select" class="cosmos-chip cosmos-age-select ${state.filterAge !== 'all' ? 'is-active' : ''}" aria-label="Filter by age volume">
-          <option value="all" ${state.filterAge === 'all' ? 'selected' : ''}>All ages</option>
-          ${activeAges
-            .map(
-              (c) =>
-                `<option value="${c.code}" ${String(state.filterAge) === String(c.code) ? 'selected' : ''}>${esc(c.range)} (${ageCounts.get(c.code)})</option>`
-            )
-            .join('')}
-          ${favCount > 0 ? `<option value="favorites" ${state.filterAge === 'favorites' ? 'selected' : ''}>★ Highlights (${favCount})</option>` : ''}
-        </select>
-      `
-      : '';
+  const filterToggleBtn = document.getElementById('cosmos-filter-toggle');
+  const filterBadge = document.getElementById('cosmos-filter-badge');
+  const filterDrawer = document.getElementById('cosmos-filter-drawer');
+  if (filterToggleBtn) {
+    filterToggleBtn.classList.toggle('is-open', state.cosmosFilterOpen);
+    filterToggleBtn.classList.toggle('has-active', drawerFilterCount > 0);
+    filterToggleBtn.setAttribute('aria-expanded', String(state.cosmosFilterOpen));
+  }
+  if (filterBadge) {
+    filterBadge.hidden = drawerFilterCount === 0;
+    filterBadge.textContent = drawerFilterCount > 0 ? String(drawerFilterCount) : '';
+  }
+  if (filterDrawer) {
+    filterDrawer.hidden = !state.cosmosFilterOpen;
+  }
 
   const subjectChipsHtml =
     activeSubjects.length >= 2
       ? `
-        <button
-          type="button"
-          class="cosmos-chip ${state.filterSubject === 'all' && state.filterAge === 'all' ? 'is-active' : ''}"
-          data-quick-subject="all"
-          aria-pressed="${state.filterSubject === 'all'}"
-        >
-          <span>All</span>
-          <span class="cosmos-chip-count">${allIndexed.length}</span>
-        </button>
-        ${activeSubjects
-          .map((s) => {
-            const active = state.filterSubject === s.id;
-            const thumb = subjectRep.get(s.id);
-            const cnt = subjectCounts.get(s.id) || 0;
-            return `
-              <button
-                type="button"
-                class="cosmos-chip has-thumb ${active ? 'is-active' : ''}"
-                data-quick-subject="${esc(s.id)}"
-                aria-pressed="${active}"
-              >
-                ${thumb ? `<img class="cosmos-chip-thumb" src="${esc(thumb)}" alt="" draggable="false" decoding="async" />` : ''}
-                <span>${esc(s.label)}</span>
-                <span class="cosmos-chip-count">${cnt}</span>
-              </button>
-            `;
-          })
-          .join('')}
+        <div class="cosmos-filter-group">
+          <span class="cosmos-filter-heading">Themes</span>
+          <div class="cosmos-chip-strip" role="group" aria-label="Filter by theme">
+            <button
+              type="button"
+              class="cosmos-chip ${state.filterSubject === 'all' ? 'is-active' : ''}"
+              data-quick-subject="all"
+              aria-pressed="${state.filterSubject === 'all'}"
+            >
+              <span>All</span>
+              <span class="cosmos-chip-count">${allIndexed.length}</span>
+            </button>
+            ${activeSubjects
+              .map((s) => {
+                const active = state.filterSubject === s.id;
+                const cnt = subjectCounts.get(s.id) || 0;
+                return `
+                  <button
+                    type="button"
+                    class="cosmos-chip ${active ? 'is-active' : ''}"
+                    data-quick-subject="${esc(s.id)}"
+                    aria-pressed="${active}"
+                  >
+                    <span>${esc(s.label)}</span>
+                    <span class="cosmos-chip-count">${cnt}</span>
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
       `
       : '';
 
-  const yearJumpHtml =
-    layout === 'timeline' && timelineYears.length >= 2
+  const ageChipsHtml =
+    activeAges.length >= 2 || favCount > 0
       ? `
-        <div class="timeline-inline-jumps" role="navigation" aria-label="Jump to year">
-          ${timelineYears
-            .map((yr) => `<button type="button" class="timeline-jump-pill" data-jump-year="${esc(yr)}">${esc(yr)}</button>`)
-            .join('')}
+        <div class="cosmos-filter-group">
+          <span class="cosmos-filter-heading">Age</span>
+          <div class="cosmos-chip-strip" role="group" aria-label="Filter by age volume">
+            <button
+              type="button"
+              class="cosmos-chip ${state.filterAge === 'all' ? 'is-active' : ''}"
+              data-quick-age="all"
+              aria-pressed="${state.filterAge === 'all'}"
+            >All ages</button>
+            ${activeAges
+              .map((c) => {
+                const active = String(state.filterAge) === String(c.code);
+                return `
+                  <button
+                    type="button"
+                    class="cosmos-chip ${active ? 'is-active' : ''}"
+                    data-quick-age="${esc(c.code)}"
+                    aria-pressed="${active}"
+                  >
+                    <span>${esc(c.range)}</span>
+                    <span class="cosmos-chip-count">${ageCounts.get(c.code)}</span>
+                  </button>
+                `;
+              })
+              .join('')}
+            ${
+              favCount > 0
+                ? `<button
+                     type="button"
+                     class="cosmos-chip ${state.filterAge === 'favorites' ? 'is-active' : ''}"
+                     data-quick-age="favorites"
+                     aria-pressed="${state.filterAge === 'favorites'}"
+                   >★ Highlights <span class="cosmos-chip-count">${favCount}</span></button>`
+                : ''
+            }
+          </div>
         </div>
       `
       : '';
 
   const resetHtml = hasActiveFilters
-    ? `<button id="reset-filters-btn" type="button" class="cosmos-chip cosmos-chip-reset">Reset ✕</button>`
+    ? `<div class="cosmos-filter-foot">
+         <span class="cosmos-filter-result-count">Showing ${items.length} of ${allIndexed.length} works</span>
+         <button id="reset-filters-btn" type="button" class="cosmos-chip cosmos-chip-reset">Clear filters ✕</button>
+       </div>`
     : '';
 
   const subEl = document.getElementById('cosmos-dock-sub');
-  const combinedSub = `${subjectChipsHtml}${ageSelectHtml}${resetHtml}`;
-  subEl.innerHTML = combinedSub || yearJumpHtml
-    ? `${combinedSub ? `<div class="cosmos-chip-strip" role="group" aria-label="Filter by theme and age">${combinedSub}</div>` : ''}${yearJumpHtml}`
-    : '';
+  if (subEl) {
+    subEl.innerHTML = `${subjectChipsHtml}${ageChipsHtml}${resetHtml}`;
+  }
+
+  const jumpsBar = document.getElementById('cosmos-timeline-jumps-bar');
+  if (jumpsBar) {
+    const showJumps = layout === 'timeline' && timelineYears.length >= 2;
+    jumpsBar.hidden = !showJumps;
+    jumpsBar.innerHTML = showJumps
+      ? `<div class="timeline-inline-jumps" role="navigation" aria-label="Jump to year">
+           ${timelineYears
+             .map((yr) => `<button type="button" class="timeline-jump-pill" data-jump-year="${esc(yr)}">${esc(yr)}</button>`)
+             .join('')}
+         </div>`
+      : '';
+  }
 }
 
 function renderExhibitionTimeline(items) {
@@ -4147,6 +4188,14 @@ function renderLightbox() {
                 <span>Edge Trim <strong id="lb-sv-trim">${sd.trim}%</strong></span>
                 <input type="range" min="0" max="20" step="1" value="${sd.trim}" data-lb-studio-slider="trim" ${studioBusy ? 'disabled' : ''} />
               </label>
+              <label class="studio-slider-field" title="Correct vertical camera tilt (top vs. bottom wider)">
+                <span>Perspective V <strong id="lb-sv-perspectiveV">${sd.perspectiveV > 0 ? `+${sd.perspectiveV}` : sd.perspectiveV}</strong></span>
+                <input type="range" min="-25" max="25" step="1" value="${sd.perspectiveV}" data-lb-studio-slider="perspectiveV" ${studioBusy ? 'disabled' : ''} />
+              </label>
+              <label class="studio-slider-field" title="Correct horizontal camera angle (left vs. right taller)">
+                <span>Perspective H <strong id="lb-sv-perspectiveH">${sd.perspectiveH > 0 ? `+${sd.perspectiveH}` : sd.perspectiveH}</strong></span>
+                <input type="range" min="-25" max="25" step="1" value="${sd.perspectiveH}" data-lb-studio-slider="perspectiveH" ${studioBusy ? 'disabled' : ''} />
+              </label>
             </div>
 
             <div class="studio-section-divider" aria-hidden="true"></div>
@@ -4941,6 +4990,122 @@ async function seedCloudSamples() {
   }
 }
 
+let introReelTimer = null;
+let introDismissTimer = null;
+
+function isIntroOpen() {
+  return document.body.classList.contains('is-intro-open');
+}
+
+function stopIntroReel() {
+  if (introReelTimer) {
+    window.clearInterval(introReelTimer);
+    introReelTimer = null;
+  }
+}
+
+function startIntroReel(artworks) {
+  stopIntroReel();
+  if (!isIntroOpen()) return;
+
+  const topWord = document.getElementById('intro-top-word');
+  if (topWord) {
+    const childName = (state.profile.childName || 'Dov').trim().toUpperCase();
+    topWord.textContent = `THE ${childName}`;
+  }
+
+  const imgEl = document.getElementById('intro-reel-img');
+  if (!imgEl || !Array.isArray(artworks) || !artworks.length) return;
+
+  // Build a curated shuffled sequence of up to 28 distinct artwork plates
+  const seen = new Set();
+  const candidates = [];
+  for (const a of artworks) {
+    const url = a?.thumbSrc || a?.imageSrc;
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    candidates.push({ url, title: a.title || 'Artwork' });
+  }
+  for (let i = candidates.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+  const pool = candidates.slice(0, 28);
+  if (!pool.length) return;
+
+  const readyFrames = [];
+  let frameIdx = 0;
+  let started = false;
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  const stepMs = reducedMotion ? 1800 : 380;
+
+  const showFrame = (frame) => {
+    if (!frame || !isIntroOpen()) return;
+    imgEl.src = frame.url;
+    imgEl.alt = `${frame.title} — The Dov Archive`;
+    imgEl.classList.add('is-ready');
+  };
+
+  const ensureLoop = () => {
+    if (introReelTimer || readyFrames.length < 2 || !isIntroOpen()) return;
+    introReelTimer = window.setInterval(() => {
+      if (!isIntroOpen() || readyFrames.length < 2) {
+        stopIntroReel();
+        return;
+      }
+      frameIdx = (frameIdx + 1) % readyFrames.length;
+      showFrame(readyFrames[frameIdx]);
+    }, stepMs);
+  };
+
+  pool.forEach((item) => {
+    const pre = new Image();
+    pre.decoding = 'async';
+    pre.onload = () => {
+      if (!isIntroOpen() || pre.naturalWidth <= 0) return;
+      readyFrames.push(item);
+      if (!started) {
+        started = true;
+        frameIdx = 0;
+        showFrame(readyFrames[0]);
+      }
+      ensureLoop();
+    };
+    pre.src = item.url;
+  });
+}
+
+function dismissIntroScreen() {
+  if (!isIntroOpen()) return;
+  stopIntroReel();
+  try {
+    sessionStorage.setItem('dov_intro_seen', '1');
+  } catch {}
+
+  // Strip ?intro=1 if present so refreshes stay inside the archive
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('intro')) {
+      url.searchParams.delete('intro');
+      window.history.replaceState({}, '', url.toString());
+    }
+  } catch {}
+
+  const screen = document.getElementById('intro-screen');
+  if (introDismissTimer) window.clearTimeout(introDismissTimer);
+  if (screen) {
+    screen.classList.add('is-exiting');
+    introDismissTimer = window.setTimeout(() => {
+      document.body.classList.remove('is-intro-open');
+      screen.classList.remove('is-exiting');
+      setCard3DAutoRotate(true);
+    }, 420);
+  } else {
+    document.body.classList.remove('is-intro-open');
+    setCard3DAutoRotate(true);
+  }
+}
+
 async function loadData() {
   state.loading = true;
   state.loadError = null;
@@ -4952,6 +5117,10 @@ async function loadData() {
     state.artworks = data.artworks;
     state.loading = false;
     renderApp();
+    if (isIntroOpen()) {
+      setCard3DAutoRotate(false);
+      startIntroReel(state.artworks);
+    }
 
     // Support direct share links like ?plate=<id>
     const plateParam = new URLSearchParams(window.location.search).get('plate');
@@ -4967,6 +5136,17 @@ async function loadData() {
 }
 
 function bindEvents() {
+  const introExploreBtn = document.getElementById('intro-explore-btn');
+  const introReelStage = document.getElementById('intro-reel-stage');
+  introExploreBtn?.addEventListener('click', dismissIntroScreen);
+  introReelStage?.addEventListener('click', dismissIntroScreen);
+  introReelStage?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      dismissIntroScreen();
+    }
+  });
+
   const sidebarBackdrop = document.getElementById('sidebar-backdrop');
   const sidebarOpenBtn = document.getElementById('sidebar-open-btn');
   const sidebarCollapseBtn = document.getElementById('sidebar-collapse-btn');
@@ -5211,6 +5391,18 @@ function bindEvents() {
     }
   });
   cosmosDock.addEventListener('click', (e) => {
+    if (e.target.closest('#cosmos-filter-toggle')) {
+      state.cosmosFilterOpen = !state.cosmosFilterOpen;
+      const drawer = document.getElementById('cosmos-filter-drawer');
+      const btn = document.getElementById('cosmos-filter-toggle');
+      if (drawer) drawer.hidden = !state.cosmosFilterOpen;
+      if (btn) {
+        btn.classList.toggle('is-open', state.cosmosFilterOpen);
+        btn.setAttribute('aria-expanded', String(state.cosmosFilterOpen));
+      }
+      return;
+    }
+
     const layoutBtn = e.target.closest('[data-exhibition-layout]');
     if (layoutBtn) {
       const next = layoutBtn.dataset.exhibitionLayout;
@@ -5233,10 +5425,17 @@ function bindEvents() {
       const chosen = quickSubjBtn.dataset.quickSubject;
       if (chosen === 'all') {
         state.filterSubject = 'all';
-        state.filterAge = 'all';
       } else {
         state.filterSubject = state.filterSubject === chosen ? 'all' : chosen;
       }
+      renderApp();
+      return;
+    }
+
+    const quickAgeBtn = e.target.closest('[data-quick-age]');
+    if (quickAgeBtn) {
+      const chosen = quickAgeBtn.dataset.quickAge;
+      state.filterAge = chosen === 'all' || String(state.filterAge) === String(chosen) ? 'all' : chosen;
       renderApp();
       return;
     }
@@ -6062,6 +6261,7 @@ function bindEvents() {
       if (readoutEl) {
         if (sliderKey === 'tilt') readoutEl.textContent = `${val > 0 ? `+${val}` : val}°`;
         else if (sliderKey === 'trim') readoutEl.textContent = `${val}%`;
+        else if (sliderKey === 'perspectiveV' || sliderKey === 'perspectiveH') readoutEl.textContent = `${val > 0 ? `+${val}` : val}`;
         else readoutEl.textContent = `${val >= 0 ? `+${val}` : val}%`;
       }
       state.lightboxStudioDirty = true;
@@ -6845,6 +7045,13 @@ function bindEvents() {
   });
 
   window.addEventListener('keydown', (e) => {
+    if (isIntroOpen()) {
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        e.preventDefault();
+        dismissIntroScreen();
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       if (state.inquiryId) closeInquiryModal();
       else if (state.lightboxCropping) {
@@ -6903,8 +7110,10 @@ async function init() {
   onAuthChange((_event, session) => refreshAuthAndUI(session));
 
   if (state.auth.notAllowlisted || state.auth.error) {
+    dismissIntroScreen();
     openAuthModal();
   } else if (new URLSearchParams(window.location.search).get('curator') === '1' && !state.auth.isCurator) {
+    dismissIntroScreen();
     openAuthModal();
   }
 }
