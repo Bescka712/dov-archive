@@ -840,14 +840,13 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
   const model3d = getArtworkModel3D(item);
   const imgSrc = colCount <= 2 ? item.imageSrc : item.thumbSrc || item.imageSrc;
   const dateTag = formatMonthTag(item.date, showYear);
-  const metaLine = [dateTag, item.age.short, item.call.subjectLabel]
-    .filter(Boolean)
-    .join(' · ');
+  const yearVal = item.date?.slice(0, 4) || '';
+  const yearLine = [yearVal, item.age?.label].filter(Boolean).join(' · ') || 'Undated';
   const acq = item.acquisition;
-  const acqBadge = acq?.sold
-    ? `<span class="cosmos-acq-inline is-sold"><span class="sold-dot" aria-hidden="true"></span>Sold</span>`
+  const acqRow = acq?.sold
+    ? `<div class="cosmos-neo-line"><span class="cosmos-neo-key">Status</span>: <span class="cosmos-neo-sold"><span class="sold-dot" aria-hidden="true"></span>Sold</span></div>`
     : acq
-    ? `<span class="cosmos-acq-inline">${esc(acq.priceFormatted)}</span>`
+    ? `<div class="cosmos-neo-line"><span class="cosmos-neo-key">Price</span>: ${esc(acq.priceFormatted)}</div>`
     : '';
   const mobileAcq = acq?.sold
     ? `<span class="mobile-sold"><span class="sold-dot" aria-hidden="true"></span>Sold</span>`
@@ -881,13 +880,11 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
     >
       <div class="cosmos-plate-media protected-media${model3d ? ' is-3d-media' : ''}">
         ${mediaHtml}
-        <div class="cosmos-plate-overlay" aria-hidden="true">
-          <div class="cosmos-overlay-row">
-            <span class="cosmos-overlay-title">${item.favorite ? '★ ' : ''}${esc(item.title)}</span>
-            ${acqBadge}
-          </div>
-          <div class="cosmos-overlay-meta">${esc(metaLine)}</div>
-        </div>
+      </div>
+      <div class="cosmos-plate-overlay" aria-hidden="true">
+        <div class="cosmos-neo-line"><span class="cosmos-neo-key">Work</span>: ${item.favorite ? '★ ' : ''}${esc(item.title)}</div>
+        <div class="cosmos-neo-line"><span class="cosmos-neo-key">Year</span>: ${esc(yearLine)}</div>
+        ${acqRow}
       </div>
       <figcaption class="cosmos-plate-mobile-cap">
         <span class="cosmos-mobile-title">${esc(item.title)}</span>

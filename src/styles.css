@@ -6369,7 +6369,8 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-filter-drawer-inner {
   box-shadow: none;
   background: var(--bg);
   border-radius: 0;
-  transition: border-radius 0.44s var(--ease);
+  opacity: 1;
+  transition: opacity 0.28s var(--ease);
 }
 
 [data-theme='dark'] .cosmos-plate-media {
@@ -6379,7 +6380,7 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-filter-drawer-inner {
 
 .cosmos-plate:hover .cosmos-plate-media,
 .cosmos-plate:focus-visible .cosmos-plate-media {
-  border-radius: 1.25rem;
+  border-radius: 0;
   transform: none;
   border-color: transparent;
   box-shadow: none;
@@ -6387,94 +6388,103 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-filter-drawer-inner {
 
 [data-theme='dark'] .cosmos-plate:hover .cosmos-plate-media,
 [data-theme='dark'] .cosmos-plate:focus-visible .cosmos-plate-media {
+  border-radius: 0;
   border-color: transparent;
   box-shadow: none;
 }
 
 .cosmos-plate:hover .cosmos-plate-media img,
 .cosmos-plate:focus-visible .cosmos-plate-media img {
-  transform: scale(1.016);
+  transform: none;
 }
 
-/* Clean NeoNeo monochrome gallery placard on hover */
+.cosmos-plate:hover .studio-plate-img.has-studio-transform,
+.cosmos-plate:focus-visible .studio-plate-img.has-studio-transform,
+.shelf-card:hover .studio-plate-img.has-studio-transform {
+  transform: var(--studio-transform);
+}
+
+/* NeoNeo-inspired hover state: artwork fades smoothly down inside the sharp
+   1px black cell, revealing clean underlined Swiss metadata at top-left */
 .cosmos-plate-overlay {
-  top: auto;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  justify-content: flex-end;
-  gap: 0.16rem;
-  padding: 0.8rem 0.95rem;
-  background: rgba(255, 255, 255, 0.95);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border-top: 1px solid var(--rule-strong);
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: 0.14rem;
+  padding: clamp(0.8rem, 1.3vw, 1.15rem) clamp(0.95rem, 1.5vw, 1.35rem);
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: none;
   opacity: 0;
-  transform: translateY(4px);
-  transition: opacity 0.24s var(--ease), transform 0.24s var(--ease);
+  transform: none;
+  pointer-events: none;
+  transition: opacity 0.26s var(--ease);
 }
 
-[data-theme='dark'] .cosmos-plate-overlay {
-  background: rgba(16, 16, 16, 0.94);
-  border-top-color: var(--rule-strong);
+[data-theme='dark'] .cosmos-plate-overlay,
+.cosmos-plate.is-3d-plate .cosmos-plate-overlay,
+[data-theme='dark'] .cosmos-plate.is-3d-plate .cosmos-plate-overlay {
+  background: transparent;
+  border: none;
 }
 
-.cosmos-plate:hover .cosmos-plate-overlay,
+.cosmos-plate:hover .cosmos-plate-overlay {
+  opacity: 0;
+}
+
+.cosmos-plate:focus-visible .cosmos-plate-media {
+  opacity: 0.14;
+}
+
+[data-theme='dark'] .cosmos-plate:focus-visible .cosmos-plate-media {
+  opacity: 0.18;
+}
+
 .cosmos-plate:focus-visible .cosmos-plate-overlay {
   opacity: 1;
-  transform: translateY(0);
 }
 
-.cosmos-plate.is-3d-plate .cosmos-plate-overlay {
-  background: rgba(255, 255, 255, 0.95);
+@media (hover: hover) {
+  .cosmos-plate:hover .cosmos-plate-media {
+    opacity: 0.14;
+  }
+
+  [data-theme='dark'] .cosmos-plate:hover .cosmos-plate-media {
+    opacity: 0.18;
+  }
+
+  .cosmos-plate:hover .cosmos-plate-overlay {
+    opacity: 1;
+  }
 }
 
-[data-theme='dark'] .cosmos-plate.is-3d-plate .cosmos-plate-overlay {
-  background: rgba(16, 16, 16, 0.94);
-}
-
-.cosmos-overlay-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.cosmos-overlay-title {
+.cosmos-neo-line {
   font-family: var(--font-sans);
-  font-weight: 500;
-  font-size: 0.88rem;
-  letter-spacing: -0.01em;
-  line-height: 1.25;
+  font-size: clamp(0.94rem, 1.18vw, 1.12rem);
+  font-weight: 400;
+  line-height: 1.42;
+  letter-spacing: -0.012em;
   color: var(--ink);
-  text-shadow: none;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  word-break: break-word;
 }
 
-.cosmos-acq-inline {
+.cosmos-neo-key {
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+  text-decoration-thickness: 1px;
+}
+
+.cosmos-neo-sold {
   display: inline-flex;
   align-items: center;
-  gap: 0.32rem;
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  font-weight: 500;
-  color: var(--ink-secondary);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.cosmos-acq-inline.is-sold {
+  gap: 0.34rem;
   color: var(--danger);
-}
-
-.cosmos-overlay-meta {
-  font-family: var(--font-sans);
-  font-size: 0.73rem;
-  letter-spacing: 0;
-  color: var(--ink-muted);
 }
 
 @media (hover: none) {
@@ -6587,12 +6597,26 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-filter-drawer-inner {
 
 .shelf-card-mat {
   border: none;
+  border-radius: 0;
   padding: 1.25rem;
+  background: var(--bg);
+  opacity: 1;
+  transition: opacity 0.28s var(--ease);
 }
 
 .shelf-card:hover .shelf-card-mat {
-  border-radius: 1.25rem;
+  border-radius: 0;
   transform: none;
+}
+
+.shelf-card:hover .shelf-card-mat img {
+  transform: none;
+}
+
+@media (hover: hover) {
+  .shelf-card:hover .shelf-card-mat {
+    opacity: 0.24;
+  }
 }
 
 .shelf-card-meta {
@@ -6852,10 +6876,6 @@ body.is-intro-open .intro-screen {
 }
 
 @media (hover: hover) {
-  .intro-reel-stage:hover .intro-reel-img {
-    border-radius: 1rem;
-  }
-
   .intro-explore-btn:hover {
     background: var(--accent);
     color: #000000;
