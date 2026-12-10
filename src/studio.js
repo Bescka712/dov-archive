@@ -167,6 +167,8 @@ export function normalizeStudioSettings(raw) {
   const rotate90 = ((Math.round(rawRot / 90) * 90) % 360 + 360) % 360;
   const tilt = Number.isFinite(Number(s.tilt)) ? clamp(Math.round(Number(s.tilt) * 2) / 2, -8, 8) : 0;
   const trim = Number.isFinite(Number(s.trim)) ? clamp(Math.round(Number(s.trim)), 0, 20) : 0;
+  const perspectiveV = Number.isFinite(Number(s.perspectiveV)) ? clamp(Math.round(Number(s.perspectiveV)), -25, 25) : 0;
+  const perspectiveH = Number.isFinite(Number(s.perspectiveH)) ? clamp(Math.round(Number(s.perspectiveH)), -25, 25) : 0;
   const autoPolished = Boolean(s.autoPolished);
   const backdrop = STUDIO_BACKDROPS.some((b) => b.id === s.backdrop) ? s.backdrop : 'none';
   const paperFlatness = STUDIO_PAPER_FLATNESS.some((f) => f.id === s.paperFlatness) ? s.paperFlatness : 'natural';
@@ -180,6 +182,8 @@ export function normalizeStudioSettings(raw) {
     rotate90,
     tilt,
     trim,
+    perspectiveV,
+    perspectiveH,
     autoPolished,
     backdrop,
     paperFlatness,
@@ -199,6 +203,8 @@ export function studioSettingsEqual(a, b) {
     na.rotate90 === nb.rotate90 &&
     na.tilt === nb.tilt &&
     na.trim === nb.trim &&
+    na.perspectiveV === nb.perspectiveV &&
+    na.perspectiveH === nb.perspectiveH &&
     na.autoPolished === nb.autoPolished &&
     na.backdrop === nb.backdrop &&
     na.paperFlatness === nb.paperFlatness &&
@@ -217,6 +223,8 @@ export function hasCustomStudioSettings(raw) {
     n.rotate90 !== 0 ||
     n.tilt !== 0 ||
     n.trim !== 0 ||
+    n.perspectiveV !== 0 ||
+    n.perspectiveH !== 0 ||
     n.autoPolished ||
     n.backdrop !== 'none' ||
     n.paperFlatness !== 'natural' ||
@@ -743,13 +751,144 @@ function renderCanvasToBlobs(sourceCanvas, fullMaxEdge = 2000, thumbMaxEdge = 64
 }
 
 /**
+ * Applies true 2D projective keystone / perspective correction (`perspectiveV` vertical
+ * top/bottom tilt, `perspectiveH` horizontal left/right tilt, each in [-25..+25]) via
+ * Paul Heckbert's closed-form square-to-quad homography with bilinear interpolation.
+ * All four source quad corners remain strictly inside the cropped canvas bounds so
+ * zero blank corner wedges ever appear and straight lines stay razor-straight.
+ */
+export function applyPerspectiveWarpData(srcData, dstData, width, height, perspectiveV = 0, perspectiveH = 0) {
+  const pv = clamp(Number(perspectiveV) || 0, -25, 25);
+  const ph = clamp(Number(perspectiveH) || 0, -25, 25);
+  if ((pv === 0 && ph === 0) || width < 2 || height < 2) return false;
+
+  const tv = (pv / 25) * 0.24;
+  const th = (ph / 25) * 0.24;
+  const maxX = width - 1;
+  const maxY = height - 1;
+
+  // Convex source quad strictly inside [0, maxX] x [0, maxY]
+  const x0 = Math.max(0, tv) * maxX;
+  const y0 = Math.max(0, th) * maxY;
+  const x1 = (1 - Math.max(0, tv)) * maxX;
+  const y1 = Math.max(0, -th) * maxY;
+  const x2 = (1 - Math.max(0, -tv)) * maxX;
+  const y2 = (1 - Math.max(0, -th)) * maxY;
+  const x3 = Math.max(0, -tv) * maxX;
+  const y3 = (1 - Math.max(0, th)) * maxY;
+
+  const dx1 = x1 - x2;
+  const dx2 = x3 - x2;
+  const sx = x0 - x1 + x2 - x3;
+  const dy1 = y1 - y2;
+  const dy2 = y3 - y2;
+  const sy = y0 - y1 + y2 - y3;
+  const det = dx1 * dy2 - dx2 * dy1;
+  if (Math.abs(det) < 1e-8) return false;
+
+  const g = (sx * dy2 - dx2 * sy) / det;
+  const h = (dx1 * sy - sx * dy1) / det;
+  const a = x1 - x0 + g * x1;
+  const b = x3 - x0 + h * x3;
+  const c = x0;
+  const d = y1 - y0 + g * y1;
+  const e = y3 - y0 + h * y3;
+  const f = y0;
+
+  const invW = 1 / maxX;
+  const invH = 1 / maxY;
+  const rowStride = width * 4;
+
+  for (let y = 0; y < height; y += 1) {
+    const v = y * invH;
+    const numX0 = b * v + c;
+    const numY0 = e * v + f;
+    const den0 = h * v + 1;
+    let dstIdx = y * rowStride;
+
+    for (let x = 0; x < width; x += 1) {
+      const u = x * invW;
+      const invDen = 1 / (g * u + den0);
+      let px = (a * u + numX0) * invDen;
+      let py = (d * u + numY0) * invDen;
+      if (px < 0) px = 0;
+      else if (px > maxX) px = maxX;
+      if (py < 0) py = 0;
+      else if (py > maxY) py = maxY;
+
+      const xFloor = px | 0;
+      const yFloor = py | 0;
+      const xCeil = xFloor < maxX ? xFloor + 1 : maxX;
+      const yCeil = yFloor < maxY ? yFloor + 1 : maxY;
+      const fx = px - xFloor;
+      const fy = py - yFloor;
+      const ifx = 1 - fx;
+      const ify = 1 - fy;
+
+      const w00 = ifx * ify;
+      const w10 = fx * ify;
+      const w01 = ifx * fy;
+      const w11 = fx * fy;
+
+      const r0 = yFloor * rowStride;
+      const r1 = yCeil * rowStride;
+      const i00 = r0 + (xFloor << 2);
+      const i10 = r0 + (xCeil << 2);
+      const i01 = r1 + (xFloor << 2);
+      const i11 = r1 + (xCeil << 2);
+
+      dstData[dstIdx] = Math.round(
+        srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11
+      );
+      dstData[dstIdx + 1] = Math.round(
+        srcData[i00 + 1] * w00 + srcData[i10 + 1] * w10 + srcData[i01 + 1] * w01 + srcData[i11 + 1] * w11
+      );
+      dstData[dstIdx + 2] = Math.round(
+        srcData[i00 + 2] * w00 + srcData[i10 + 2] * w10 + srcData[i01 + 2] * w01 + srcData[i11 + 2] * w11
+      );
+      dstData[dstIdx + 3] = Math.round(
+        srcData[i00 + 3] * w00 + srcData[i10 + 3] * w10 + srcData[i01 + 3] * w01 + srcData[i11 + 3] * w11
+      );
+      dstIdx += 4;
+    }
+  }
+  return true;
+}
+
+function applyPerspectiveWarpCanvas(canvas, perspectiveV = 0, perspectiveH = 0) {
+  const pv = clamp(Number(perspectiveV) || 0, -25, 25);
+  const ph = clamp(Number(perspectiveH) || 0, -25, 25);
+  if (pv === 0 && ph === 0) return canvas;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const w = canvas.width;
+  const h = canvas.height;
+  const srcImg = ctx.getImageData(0, 0, w, h);
+  const dstImg = ctx.createImageData(w, h);
+  if (applyPerspectiveWarpData(srcImg.data, dstImg.data, w, h, pv, ph)) {
+    ctx.putImageData(dstImg, 0, 0);
+  }
+  return canvas;
+}
+
+/**
  * Crops an image strictly to `crop` first (in normalized [0..1] original photo coordinates),
- * then applies optional 90° rotation, Straighten (`tilt`), and Edge Trim (`trim`) strictly
- * WITHIN that cropped region so nothing outside the crop ever bleeds into the frame.
+ * then applies optional 90° rotation, Straighten (`tilt`), Edge Trim (`trim`), and
+ * Perspective keystone skew (`perspectiveV`, `perspectiveH`) strictly WITHIN that cropped region.
  */
 function renderCroppedTransformedCanvas(
   img,
-  { crop = null, rotate90 = 0, tilt = 0, trim = 0, maxEdge = 2000, targetW = null, targetH = null, fillWhite = false } = {}
+  {
+    crop = null,
+    rotate90 = 0,
+    tilt = 0,
+    trim = 0,
+    perspectiveV = 0,
+    perspectiveH = 0,
+    maxEdge = 2000,
+    targetW = null,
+    targetH = null,
+    fillWhite = false,
+  } = {}
 ) {
   const nw = img.naturalWidth || img.width;
   const nh = img.naturalHeight || img.height;
@@ -761,7 +900,7 @@ function renderCroppedTransformedCanvas(
   const sw = c ? Math.max(1, Math.min(nw - sx, Math.round(c.w * nw))) : nw;
   const sh = c ? Math.max(1, Math.min(nh - sy, Math.round(c.h * nh))) : nh;
 
-  // Step 1: Isolate the exact cropped rectangle first so rotate/straighten/trim stay 100% within the crop
+  // Step 1: Isolate the exact cropped rectangle first so rotate/straighten/trim/perspective stay 100% within the crop
   let srcEl = img;
   let srcW = nw;
   let srcH = nh;
@@ -823,6 +962,11 @@ function renderCroppedTransformedCanvas(
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(srcEl, -srcW / 2, -srcH / 2, srcW, srcH);
   ctx.restore();
+
+  // Step 3: Apply projective keystone skew along visual screen axes (strictly inside cropped bounds)
+  if (perspectiveV || perspectiveH) {
+    applyPerspectiveWarpCanvas(out, perspectiveV, perspectiveH);
+  }
   return out;
 }
 
@@ -1063,12 +1207,14 @@ export async function renderUnifiedStudioArtwork(
   const targetMaxEdge = previewOnly ? Math.min(fullMaxEdge, 960) : fullMaxEdge;
   const fgMaxEdge = hasBackdrop ? Math.round(targetMaxEdge * 0.84) : targetMaxEdge;
 
-  // 1. Crop -> 90° Rotate -> Straighten & Edge Trim strictly inside the cropped region
+  // 1. Crop -> 90° Rotate -> Straighten, Edge Trim & Perspective strictly inside the cropped region
   const fgCanvas = renderCroppedTransformedCanvas(img, {
     crop: s.crop,
     rotate90: s.rotate90,
     tilt: s.tilt,
     trim: s.trim,
+    perspectiveV: s.perspectiveV,
+    perspectiveH: s.perspectiveH,
     maxEdge: fgMaxEdge,
     fillWhite: true,
   });

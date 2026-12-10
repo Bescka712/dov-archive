@@ -4153,6 +4153,14 @@ function renderLightbox() {
                 <span>Edge Trim <strong id="lb-sv-trim">${sd.trim}%</strong></span>
                 <input type="range" min="0" max="20" step="1" value="${sd.trim}" data-lb-studio-slider="trim" ${studioBusy ? 'disabled' : ''} />
               </label>
+              <label class="studio-slider-field" title="Correct vertical camera tilt (top vs. bottom wider)">
+                <span>Perspective V <strong id="lb-sv-perspectiveV">${sd.perspectiveV > 0 ? `+${sd.perspectiveV}` : sd.perspectiveV}</strong></span>
+                <input type="range" min="-25" max="25" step="1" value="${sd.perspectiveV}" data-lb-studio-slider="perspectiveV" ${studioBusy ? 'disabled' : ''} />
+              </label>
+              <label class="studio-slider-field" title="Correct horizontal camera angle (left vs. right taller)">
+                <span>Perspective H <strong id="lb-sv-perspectiveH">${sd.perspectiveH > 0 ? `+${sd.perspectiveH}` : sd.perspectiveH}</strong></span>
+                <input type="range" min="-25" max="25" step="1" value="${sd.perspectiveH}" data-lb-studio-slider="perspectiveH" ${studioBusy ? 'disabled' : ''} />
+              </label>
             </div>
 
             <div class="studio-section-divider" aria-hidden="true"></div>
@@ -6218,6 +6226,7 @@ function bindEvents() {
       if (readoutEl) {
         if (sliderKey === 'tilt') readoutEl.textContent = `${val > 0 ? `+${val}` : val}°`;
         else if (sliderKey === 'trim') readoutEl.textContent = `${val}%`;
+        else if (sliderKey === 'perspectiveV' || sliderKey === 'perspectiveH') readoutEl.textContent = `${val > 0 ? `+${val}` : val}`;
         else readoutEl.textContent = `${val >= 0 ? `+${val}` : val}%`;
       }
       state.lightboxStudioDirty = true;
