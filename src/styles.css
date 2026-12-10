@@ -4293,8 +4293,9 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
 
   .festival-sidebar {
     position: sticky;
-    top: 0;
     inset: auto;
+    top: 0;
+    align-self: flex-start;
     z-index: 50;
     width: 260px;
     flex: 0 0 260px;
@@ -5800,42 +5801,60 @@ body.is-sidebar-mobile-open .sidebar-backdrop {
 }
 
 /* ==========================================================================
-   Airy Swiss Gallery Refinement (neoneo.ch Simplicity + images.ch Soul)
-   Generous margins, wide artwork gutters, whisper-quiet hairlines, collapsible
-   Filter drawer, and clean monochrome hover placards — zero visual clutter.
+   Airy Swiss Gallery Refinement (neoneo.ch Crisp Black Grid + images.ch Soul)
+   Razor-crisp 1px solid #000000 architectural lines separating every artwork,
+   generous internal white breathing room inside every cell, collapsible Filter
+   drawer, and clean monochrome hover placards — zero gray lines.
    ========================================================================== */
 
 :root {
   --surface: #f7f6f3;
   --stage-bg: #f4f3ef;
-  --ink-secondary: #4a4a4a;
-  --ink-muted: #7a7a7a;
-  --rule: rgba(0, 0, 0, 0.09);
-  --rule-mid: rgba(0, 0, 0, 0.2);
+  --ink-secondary: #3a3a3a;
+  --ink-muted: #6e6e6e;
+  --rule: #000000;
+  --rule-mid: #000000;
+  --rule-strong: #000000;
 }
 
 [data-theme='dark'] {
   --surface: #161616;
   --stage-bg: #111111;
-  --ink-secondary: #b8b8b8;
-  --ink-muted: #7c7c7c;
-  --rule: rgba(255, 255, 255, 0.11);
-  --rule-mid: rgba(255, 255, 255, 0.24);
+  --ink-secondary: #c4c4c4;
+  --ink-muted: #868686;
+  --rule: rgba(255, 255, 255, 0.36);
+  --rule-mid: rgba(255, 255, 255, 0.45);
+  --rule-strong: rgba(255, 255, 255, 0.54);
 }
 
 .container {
-  padding: 0 clamp(1.25rem, 4vw, 4.25rem);
+  padding: 0 clamp(1.25rem, 3.6vw, 3.5rem);
 }
 
-body[data-view='exhibition'] .masthead .container,
+body[data-view='exhibition'] .masthead .container {
+  max-width: none;
+  padding: 0 clamp(1.25rem, 3.6vw, 3.5rem);
+}
+
 body[data-view='exhibition'] #app-view-container {
   max-width: 1680px;
-  padding: 0 clamp(1.25rem, 4.2vw, 4.5rem);
+  padding: 0 clamp(1.25rem, 3.6vw, 3.5rem);
 }
 
-/* Slimmer, calmer collapsible sidebar (images.ch soul + neoneo.ch restraint) */
+/* Edge-to-edge NeoNeo black grid lines on Canvas homepage */
+body[data-view='exhibition'][data-layout='canvas'] #app-view-container {
+  max-width: none;
+  padding: 0;
+}
+
+body[data-view='exhibition'] .site-header .container {
+  max-width: none;
+  padding: 0 clamp(1.25rem, 3.6vw, 3.5rem);
+}
+
+/* Slimmer, calmer collapsible sidebar (images.ch soul + neoneo.ch crisp black) */
 .festival-sidebar {
-  border-right: 1px solid var(--rule);
+  border-right: 1px solid var(--rule-strong);
   padding: 1.65rem 1.25rem calc(1.5rem + env(safe-area-inset-bottom, 0px));
   gap: 1.05rem;
 }
@@ -5860,7 +5879,7 @@ body[data-view='exhibition'] #app-view-container {
 .sidebar-collapse-btn {
   width: 28px;
   height: 28px;
-  border-color: var(--rule-mid);
+  border-color: var(--rule-strong);
 }
 
 .sidebar-toggle-pair {
@@ -5868,9 +5887,13 @@ body[data-view='exhibition'] #app-view-container {
 }
 
 .sidebar-half-pill {
-  border-color: var(--rule-mid);
+  border-color: var(--rule-strong);
   font-size: 0.7rem;
   padding: 0.34rem 0.55rem;
+}
+
+.sidebar-divider {
+  background: var(--rule-strong);
 }
 
 .sidebar-nav-group {
@@ -5879,7 +5902,7 @@ body[data-view='exhibition'] #app-view-container {
 
 .sidebar-pill,
 .sidebar-pill.nav-link {
-  border-color: var(--rule-mid);
+  border-color: var(--rule-strong);
   padding: 0.44rem 0.9rem;
   font-size: 0.72rem;
   letter-spacing: 0.055em;
@@ -5931,7 +5954,7 @@ body[data-view='exhibition'] #app-view-container {
 .sidebar-cyan-pill {
   padding: 0.85rem 0.9rem;
   border-radius: 1.55rem;
-  border-color: rgba(0, 0, 0, 0.18);
+  border-color: var(--rule-strong);
 }
 
 .sidebar-cyan-title {
@@ -5942,10 +5965,10 @@ body[data-view='exhibition'] #app-view-container {
   font-size: 0.62rem;
 }
 
-/* Whisper-quiet sticky top header bar with pinned active images.ch pill */
+/* Crisp sticky top header bar with pinned active images.ch pill */
 .site-header {
-  border-bottom: 1px solid var(--rule);
-  background: color-mix(in srgb, var(--bg) 96%, transparent);
+  border-bottom: 1px solid var(--rule-strong);
+  background: var(--bg);
 }
 
 .header-inner,
@@ -5977,7 +6000,7 @@ body[data-view='exhibition'] .header-inner {
 .site-header .nav-link:hover {
   background: var(--accent);
   color: #000000;
-  border-color: transparent;
+  border-color: var(--rule-strong);
 }
 
 .site-header .nav-link.is-active {
@@ -5993,7 +6016,7 @@ body[data-view='exhibition'] .header-inner {
 }
 
 .sidebar-menu-pill {
-  border-color: var(--rule-mid);
+  border-color: var(--rule-strong);
   text-transform: none;
   letter-spacing: 0.01em;
   font-size: 0.76rem;
@@ -6007,20 +6030,20 @@ body[data-view='exhibition'] .header-inner {
 }
 
 .header-actions .btn-ghost:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--surface);
-  color: var(--ink);
+  border-color: var(--rule-strong);
+  background: var(--accent);
+  color: #000000;
 }
 
-/* Airy, calm masthead */
+/* Airy, crisp masthead */
 .masthead {
-  padding: clamp(2.1rem, 4.4vw, 3.6rem) 0 clamp(1.65rem, 3.2vw, 2.6rem);
-  border-bottom: 1px solid var(--rule);
+  padding: clamp(2.1rem, 4.4vw, 3.5rem) 0 clamp(1.65rem, 3.2vw, 2.5rem);
+  border-bottom: 1px solid var(--rule-strong);
 }
 
 body[data-view='exhibition'] .masthead {
-  padding: clamp(2.15rem, 4.4vw, 3.6rem) 0 clamp(1.7rem, 3.2vw, 2.55rem);
-  border-bottom: 1px solid var(--rule);
+  padding: clamp(2rem, 4vw, 3.35rem) 0 clamp(1.65rem, 3vw, 2.45rem);
+  border-bottom: 1px solid var(--rule-strong);
 }
 
 .masthead-kicker,
@@ -6070,28 +6093,36 @@ body[data-view='exhibition'] .masthead-copy {
   }
 }
 
-/* Calm, non-overlapping single-row Exhibition bar + NeoNeo collapsible Filter drawer */
+/* Calm, crisp black-ruled single-row Exhibition bar + NeoNeo collapsible Filter drawer */
 .cosmos-float-dock {
   position: relative !important;
   top: auto !important;
-  margin-bottom: clamp(1.85rem, 3.6vw, 3.1rem) !important;
-  padding: 1.25rem 0 0 !important;
+  margin-bottom: clamp(1.5rem, 3vw, 2.5rem) !important;
+  padding: 0 !important;
   pointer-events: auto;
   align-items: stretch;
   gap: 0;
+}
+
+body[data-view='exhibition'][data-layout='canvas'] .cosmos-float-dock {
+  margin-bottom: 0 !important;
 }
 
 .cosmos-dock-row {
   justify-content: space-between;
   align-items: center;
   gap: 0.85rem 1.5rem;
-  padding-bottom: 1.1rem;
-  border-bottom: 1px solid var(--rule);
+  padding: 0.95rem 0;
+  border-bottom: 1px solid var(--rule-strong);
+}
+
+body[data-view='exhibition'][data-layout='canvas'] .cosmos-dock-row {
+  padding: 0.95rem clamp(1.25rem, 3.6vw, 3.5rem);
 }
 
 .cosmos-pill-group {
   background: var(--bg);
-  border: 1px solid var(--rule-mid);
+  border: 1px solid var(--rule-strong);
   box-shadow: none;
   padding: 3px;
   gap: 2px;
@@ -6153,7 +6184,7 @@ body[data-view='exhibition'] .masthead-copy {
   gap: 0.42rem;
   padding: 0.36rem 0.92rem;
   border-radius: 999px;
-  border: 1px solid var(--rule-mid);
+  border: 1px solid var(--rule-strong);
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
@@ -6203,7 +6234,7 @@ body[data-view='exhibition'] .masthead-copy {
 
 /* NeoNeo-inspired slide-open Filter drawer */
 .cosmos-filter-drawer {
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule-strong);
   background: var(--bg);
 }
 
@@ -6214,9 +6245,13 @@ body[data-view='exhibition'] .masthead-copy {
   padding: 1.35rem 0 1.55rem;
 }
 
+body[data-view='exhibition'][data-layout='canvas'] .cosmos-filter-drawer-inner {
+  padding: 1.35rem clamp(1.25rem, 3.6vw, 3.5rem) 1.55rem;
+}
+
 .cosmos-filter-drawer .cosmos-search-pill {
   background: var(--bg);
-  border: 1px solid var(--rule-mid);
+  border: 1px solid var(--rule-strong);
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -6259,7 +6294,7 @@ body[data-view='exhibition'] .masthead-copy {
 
 .cosmos-filter-drawer .cosmos-chip {
   background: var(--bg);
-  border: 1px solid var(--rule-mid);
+  border: 1px solid var(--rule-strong);
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -6296,30 +6331,43 @@ body[data-view='exhibition'] .masthead-copy {
 }
 
 .cosmos-timeline-jumps-bar .timeline-jump-pill {
-  border-color: var(--rule-mid);
+  border-color: var(--rule-strong);
   background: var(--bg);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
-/* Generous, Borderless Artwork Gallery Grid (neoneo.ch Air + images.ch Hover Morph) */
+/* Signature neoneo.ch Crisp 1px Solid Black Grid Separating Every Artwork
+   + Generous Internal White Gallery Space Inside Each Cell */
 .canvas-shell {
-  padding: 0 0 clamp(3rem, 6vw, 5.5rem);
+  padding: 0;
+  margin-bottom: -1px;
 }
 
 .cosmos-masonry,
 .cosmos-masonry.is-canvas {
-  gap: clamp(1.65rem, 3.4vw, 3.35rem);
+  align-items: stretch;
+  gap: 0;
 }
 
 .cosmos-col {
-  gap: clamp(2.15rem, 4.2vw, 4rem);
+  gap: 0;
+}
+
+.cosmos-col + .cosmos-col {
+  border-left: 1px solid var(--rule-strong);
+}
+
+.cosmos-plate {
+  padding: clamp(1.35rem, 2.85vw, 2.75rem);
+  border-bottom: 1px solid var(--rule-strong);
+  background: var(--bg);
 }
 
 .cosmos-plate-media {
   border: none;
   box-shadow: none;
-  background: var(--surface);
+  background: var(--bg);
   border-radius: 0;
   transition: border-radius 0.44s var(--ease);
 }
@@ -6348,7 +6396,7 @@ body[data-view='exhibition'] .masthead-copy {
   transform: scale(1.016);
 }
 
-/* Clean NeoNeo monochrome gallery placard on hover (replaces dark murky overlay) */
+/* Clean NeoNeo monochrome gallery placard on hover */
 .cosmos-plate-overlay {
   top: auto;
   right: 0;
@@ -6357,18 +6405,18 @@ body[data-view='exhibition'] .masthead-copy {
   justify-content: flex-end;
   gap: 0.16rem;
   padding: 0.8rem 0.95rem;
-  background: rgba(255, 255, 255, 0.93);
+  background: rgba(255, 255, 255, 0.95);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  border-top: 1px solid rgba(0, 0, 0, 0.08);
+  border-top: 1px solid var(--rule-strong);
   opacity: 0;
   transform: translateY(4px);
   transition: opacity 0.24s var(--ease), transform 0.24s var(--ease);
 }
 
 [data-theme='dark'] .cosmos-plate-overlay {
-  background: rgba(16, 16, 16, 0.92);
-  border-top-color: rgba(255, 255, 255, 0.1);
+  background: rgba(16, 16, 16, 0.94);
+  border-top-color: var(--rule-strong);
 }
 
 .cosmos-plate:hover .cosmos-plate-overlay,
@@ -6378,11 +6426,11 @@ body[data-view='exhibition'] .masthead-copy {
 }
 
 .cosmos-plate.is-3d-plate .cosmos-plate-overlay {
-  background: rgba(255, 255, 255, 0.93);
+  background: rgba(255, 255, 255, 0.95);
 }
 
 [data-theme='dark'] .cosmos-plate.is-3d-plate .cosmos-plate-overlay {
-  background: rgba(16, 16, 16, 0.92);
+  background: rgba(16, 16, 16, 0.94);
 }
 
 .cosmos-overlay-row {
@@ -6431,7 +6479,7 @@ body[data-view='exhibition'] .masthead-copy {
 
 @media (hover: none) {
   .cosmos-plate-mobile-cap {
-    padding: 0.65rem 0.05rem 0;
+    padding: 0.75rem 0.05rem 0;
   }
 
   .cosmos-mobile-title {
@@ -6445,16 +6493,29 @@ body[data-view='exhibition'] .masthead-copy {
   }
 }
 
-/* Airy Editorial, Timeline, Years, Index & Taxonomy spacing */
+/* Crisp 1px Solid Black Grid Across Timeline, Editorial, Years, Index & Taxonomy */
 .timeline-year-section {
-  padding: clamp(2.5rem, 5vw, 4.25rem) 0;
-  border-top: 1px solid var(--rule);
-  gap: clamp(1.75rem, 3.8vw, 3.75rem);
+  padding: clamp(2.25rem, 4.5vw, 3.75rem) 0;
+  border-top: 1px solid var(--rule-strong);
+  gap: clamp(1.75rem, 3.6vw, 3.5rem);
 }
 
 .timeline-year-section.is-first {
   padding-top: 0;
   border-top: none;
+}
+
+.timeline-year-wall .cosmos-masonry {
+  border: 1px solid var(--rule-strong);
+  overflow: hidden;
+}
+
+.timeline-year-wall .cosmos-col {
+  margin-bottom: -1px;
+}
+
+.timeline-year-wall .cosmos-plate {
+  padding: clamp(1.15rem, 2.2vw, 2rem);
 }
 
 .exhibition-stream {
@@ -6463,7 +6524,7 @@ body[data-view='exhibition'] .masthead-copy {
 }
 
 .exhibition-row {
-  border-top: 1px solid var(--rule);
+  border-top: 1px solid var(--rule-strong);
   border-bottom: none;
   padding: clamp(2.5rem, 5vw, 4.25rem) 0;
   gap: clamp(1.85rem, 3.8vw, 3.75rem);
@@ -6479,18 +6540,18 @@ body[data-view='exhibition'] .masthead-copy {
 }
 
 .plate-img-wrap {
-  border: 1px solid var(--rule);
+  border: 1px solid var(--rule-strong);
   border-radius: 1.5rem;
   padding: clamp(1.25rem, 2.6vw, 2.25rem);
 }
 
 .plate-frame:hover .plate-img-wrap {
   box-shadow: none;
-  border-color: var(--rule-mid);
+  border-color: var(--rule-strong);
 }
 
 .plate-caption-bar {
-  border-color: var(--rule-mid);
+  border-color: var(--rule-strong);
   font-size: 0.7rem;
 }
 
@@ -6498,7 +6559,7 @@ body[data-view='exhibition'] .masthead-copy {
 .editorial-star-circle,
 .editorial-chip-pill,
 .editorial-pill-tag {
-  border-color: var(--rule-mid);
+  border-color: var(--rule-strong);
 }
 
 .shelf-group {
@@ -6506,19 +6567,27 @@ body[data-view='exhibition'] .masthead-copy {
 }
 
 .shelf-header {
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule-strong);
   padding-bottom: 1rem;
-  margin-bottom: 2rem;
+  margin-bottom: 0;
 }
 
 .shelf-grid {
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: clamp(1.85rem, 3.4vw, 3.25rem);
+  gap: 0;
+  border-left: 1px solid var(--rule-strong);
+}
+
+.shelf-card {
+  padding: clamp(1.25rem, 2.4vw, 2.15rem);
+  border-right: 1px solid var(--rule-strong);
+  border-bottom: 1px solid var(--rule-strong);
+  background: var(--bg);
 }
 
 .shelf-card-mat {
   border: none;
-  padding: 1.35rem;
+  padding: 1.25rem;
 }
 
 .shelf-card:hover .shelf-card-mat {
@@ -6534,7 +6603,7 @@ body[data-view='exhibition'] .masthead-copy {
 .ledger-table th,
 .ledger-table td {
   padding: 0.95rem 0.75rem;
-  border-bottom-color: var(--rule);
+  border-bottom-color: var(--rule-strong);
 }
 
 .taxonomy-section {
@@ -6542,14 +6611,14 @@ body[data-view='exhibition'] .masthead-copy {
 }
 
 .taxonomy-key-bar {
-  border-color: var(--rule-mid);
+  border-color: var(--rule-strong);
   margin-top: 2.75rem;
 }
 
 .site-footer {
-  border-top: 1px solid var(--rule);
-  margin-top: 2rem;
-  padding: 1.6rem 0;
+  border-top: 1px solid var(--rule-strong);
+  margin-top: 0;
+  padding: 1.5rem 0;
 }
 
 @media (hover: hover) {
@@ -6630,8 +6699,8 @@ body[data-view='exhibition'] .masthead-copy {
     width: 100%;
   }
 
-  .cosmos-col {
-    gap: 2.25rem;
+  .cosmos-plate {
+    padding: 1.5rem 1.25rem;
   }
 }
 
