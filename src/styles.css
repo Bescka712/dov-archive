@@ -6436,11 +6436,11 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-filter-drawer-inner {
 }
 
 .cosmos-plate:focus-visible .cosmos-plate-media {
-  opacity: 0.22;
+  opacity: 0.32;
 }
 
 [data-theme='dark'] .cosmos-plate:focus-visible .cosmos-plate-media {
-  opacity: 0.26;
+  opacity: 0.36;
 }
 
 .cosmos-plate:focus-visible .cosmos-plate-overlay {
@@ -6449,11 +6449,11 @@ body[data-view='exhibition'][data-layout='canvas'] .cosmos-filter-drawer-inner {
 
 @media (hover: hover) {
   .cosmos-plate:hover .cosmos-plate-media {
-    opacity: 0.22;
+    opacity: 0.32;
   }
 
   [data-theme='dark'] .cosmos-plate:hover .cosmos-plate-media {
-    opacity: 0.26;
+    opacity: 0.36;
   }
 
   .cosmos-plate:hover .cosmos-plate-overlay {
