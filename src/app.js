@@ -884,7 +884,7 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
         ${mediaHtml}
       </div>
       <div class="cosmos-plate-overlay" aria-hidden="true">
-        <div class="cosmos-neo-line"><span class="cosmos-neo-key">Work</span>: ${item.favorite ? '★ ' : ''}${esc(item.title)}</div>
+        <div class="cosmos-neo-title">${item.favorite ? '★ ' : ''}${esc(item.title)}</div>
         <div class="cosmos-neo-line"><span class="cosmos-neo-key">Year</span>: ${esc(yearLine)}</div>
         ${acqRow}
       </div>
