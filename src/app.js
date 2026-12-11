@@ -842,8 +842,8 @@ function renderCosmosPlate(item, { eager = false, showYear = false, colCount = 3
   const model3d = getArtworkModel3D(item);
   const imgSrc = colCount <= 2 ? item.imageSrc : item.thumbSrc || item.imageSrc;
   const dateTag = formatMonthTag(item.date, showYear);
-  const yearVal = item.date?.slice(0, 4) || '';
-  const yearLine = [yearVal, item.age?.label].filter(Boolean).join(' · ') || 'Undated';
+  const fullDate = formatLongDate(item.date);
+  const yearLine = fullDate !== 'Undated' ? fullDate : item.date?.slice(0, 4) || 'Undated';
   const acq = item.acquisition;
   const acqRow = acq?.sold
     ? `<div class="cosmos-neo-line"><span class="cosmos-neo-key">Status</span>: <span class="cosmos-neo-sold"><span class="sold-dot" aria-hidden="true"></span>Sold</span></div>`
